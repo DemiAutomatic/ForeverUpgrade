@@ -578,6 +578,92 @@ local function IsProcLine(lower)
     return false
 end
 
+-- Whole tooltip sentences, the way Pawn reads them. A line counts only when
+-- it is one of these. "Reduces the hit chance of Fear" is not hit.
+-- The Equip: prefix is already stripped. A true rating flag is points, not a percent.
+-- "with all spells and attacks" is both stats, same as Pawn.
+-- Spell haste uses the one haste weight.
+local STAT_SENTENCE = {
+    { "^improves your chance to hit by (%d+%.?%d*)%%%.?$", "hit" },
+    { "^improves your chance to hit with spells by (%d+%.?%d*)%%%.?$", "spellHit" },
+    { "^improves your chance to hit with all spells and attacks by (%d+%.?%d*)%%%.?$", "hit", "spellHit" },
+    { "^improves hit rating by (%d+%.?%d*)%.?$", "hit", false, true },
+    { "^increases your hit rating by (%d+%.?%d*)%.?$", "hit", false, true },
+    { "^increases your spell hit rating by (%d+%.?%d*)%.?$", "spellHit", false, true },
+    { "^improves spell hit rating by (%d+%.?%d*)%.?$", "spellHit", false, true },
+    { "^%+?(%d+%.?%d*)%% hit$", "hit" },
+    { "^%+?(%d+%.?%d*)%% spell hit$", "spellHit" },
+    { "^%+?(%d+%.?%d*) spell hit rating$", "spellHit", false, true },
+
+    { "^improves your chance to get a critical strike by (%d+%.?%d*)%%%.?$", "crit" },
+    { "^improves your chance to get a critical strike with spells by (%d+%.?%d*)%%%.?$", "spellCrit" },
+    { "^improves your chance to get a critical strike with all spells and attacks by (%d+%.?%d*)%%%.?$", "crit", "spellCrit" },
+    { "^increases your critical strike rating by (%d+%.?%d*)%.?$", "crit", false, true },
+    { "^improves critical strike rating by (%d+%.?%d*)%.?$", "crit", false, true },
+    { "^increases your spell critical strike rating by (%d+%.?%d*)%.?$", "spellCrit", false, true },
+    { "^improves spell critical strike rating by (%d+%.?%d*)%.?$", "spellCrit", false, true },
+    { "^%+?(%d+%.?%d*)%% crit$", "crit" },
+    { "^%+?(%d+%.?%d*)%% critical strike$", "crit" },
+    { "^%+?(%d+%.?%d*)%% spell crit$", "spellCrit" },
+    { "^%+?(%d+%.?%d*) spell critical rating$", "spellCrit", false, true },
+    { "^%+?(%d+%.?%d*) spell critical strike rating$", "spellCrit", false, true },
+    { "^%+?(%d+%.?%d*) spell crit rating$", "spellCrit", false, true },
+    { "^%+?(%d+%.?%d*) ranged critical strike$", "crit", false, true },
+    { "^scope %(%+(%d+%.?%d*) critical strike%)$", "crit", false, true },
+
+    { "^increases your chance to dodge an attack by (%d+%.?%d*)%%%.?$", "dodge" },
+    { "^increases your dodge rating by (%d+%.?%d*)%.?$", "dodge", false, true },
+    { "^%+?(%d+%.?%d*)%% dodge$", "dodge" },
+
+    { "^increases your chance to parry an attack by (%d+%.?%d*)%%%.?$", "parry" },
+    { "^increases your parry rating by (%d+%.?%d*)%.?$", "parry", false, true },
+    { "^%+?(%d+%.?%d*)%% parry$", "parry" },
+
+    { "^increases your chance to block attacks with a shield by (%d+%.?%d*)%%%.?$", "block" },
+    { "^increases your block rating by (%d+%.?%d*)%.?$", "block", false, true },
+    { "^increases your shield block rating by (%d+%.?%d*)%.?$", "block", false, true },
+    { "^%+?(%d+%.?%d*)%% block$", "block" },
+
+    { "^increases your attack speed by (%d+%.?%d*)%%%.?$", "haste" },
+    { "^increases your attack speed and casting speed by (%d+%.?%d*)%%%.?$", "haste" },
+    { "^increases your casting speed by (%d+%.?%d*)%%%.?$", "haste" },
+    { "^improves haste rating by (%d+%.?%d*)%.?$", "haste", false, true },
+    { "^improves spell haste rating by (%d+%.?%d*)%.?$", "haste", false, true },
+    { "^%+?(%d+%.?%d*)%% haste$", "haste" },
+    { "^%+?(%d+%.?%d*) spell haste rating$", "haste", false, true },
+
+    { "^reduces chance to be dodged or parried by (%d+%.?%d*)%%%.?$", "expertise" },
+    { "^reduces the chance for your attacks to be dodged or parried by (%d+%.?%d*)%%%.?$", "expertise" },
+    { "^increases your expertise rating by (%d+%.?%d*)%.?$", "expertise", false, true },
+    { "^%+?(%d+%.?%d*)%% expertise$", "expertise" },
+    { "^%+?(%d+%.?%d*) expertise$", "expertise", false, true },
+    { "^%+?(%d+%.?%d*) expertise rating$", "expertise", false, true },
+}
+
+local function MatchStatSentence(lower)
+    for i = 1, #STAT_SENTENCE do
+        local row = STAT_SENTENCE[i]
+        local amount = lower:match(row[1])
+        if amount then
+            return tonumber(amount), row[2], row[3], row[4]
+        end
+    end
+end
+
+local function ApplyMatched(found, amount, key, key2, rating)
+    local function put(stat)
+        local value = amount
+        if rating and ns.FromRating then
+            value = ns.FromRating(stat, value)
+        end
+        AddNumber(found, stat, value)
+    end
+    put(key)
+    if key2 then
+        put(key2)
+    end
+end
+
 local function ParseLine(text, found, weapon, flags)
     local original = text
     local lower = original:lower()
@@ -746,36 +832,10 @@ local function ParseLine(text, found, weapon, flags)
         end
     end
 
-    local pct = tonumber(text:match("(%d+%.?%d*)%%"))
-    if pct then
-        if Has(lower, "expertise") or (Has(lower, "dodged") and Has(lower, "parried")) then
-            AddNumber(found, "expertise", pct)
-            return
-        end
-        if Has(lower, "critical") or Has(lower, "crit") then
-            AddNumber(found, Has(lower, "spell") and "spellCrit" or "crit", pct)
-            return
-        end
-        if Has(lower, "hit") then
-            AddNumber(found, Has(lower, "spell") and "spellHit" or "hit", pct)
-            return
-        end
-        if Has(lower, "dodge") then
-            AddNumber(found, "dodge", pct)
-            return
-        end
-        if Has(lower, "parry") then
-            AddNumber(found, "parry", pct)
-            return
-        end
-        if Has(lower, "block") then
-            AddNumber(found, "block", pct)
-            return
-        end
-        if Has(lower, "haste") then
-            AddNumber(found, "haste", pct)
-            return
-        end
+    local amount, key, key2, rating = MatchStatSentence(lower)
+    if amount and key then
+        ApplyMatched(found, amount, key, key2, rating)
+        return
     end
 
     if not Has(lower, "%%") and (Has(lower, "skill") or Has(lower, "increased")) then
@@ -786,35 +846,6 @@ local function ParseLine(text, found, weapon, flags)
                 AddNumber(found, "skill_" .. kinds[i], skillN)
             end
             return
-        end
-    end
-
-    if not Has(lower, "%%") then
-        local function take(key)
-            local value = tonumber(lower:match("(%d+%.?%d*)"))
-            if not value then
-                return false
-            end
-            if ns.FromRating then
-                value = ns.FromRating(key, value)
-            end
-            AddNumber(found, key, value)
-            return true
-        end
-        if Has(lower, "expertise") or (Has(lower, "dodged") and Has(lower, "parried")) then
-            if take("expertise") then return end
-        end
-        if Has(lower, "critical") or Has(lower, "crit") then
-            if take(Has(lower, "spell") and "spellCrit" or "crit") then return end
-        end
-        if Has(lower, "hit") then
-            if take(Has(lower, "spell") and "spellHit" or "hit") then return end
-        end
-        if Has(lower, "dodge") and not Has(lower, "dodged") then
-            if take("dodge") then return end
-        end
-        if Has(lower, "parry") and not Has(lower, "parried") then
-            if take("parry") then return end
         end
     end
 
