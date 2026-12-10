@@ -468,5 +468,7 @@ ns.On("PLAYER_LEVEL_UP", function()
     if announced and was and info.phase ~= was and info.phaseAuto then
         ns.Print(info.phaseLabel .. " weights are on. /fu phase switches the row.")
     end
+    -- Scaled proc damage is stored on the item parse.
+    ns.parseCache = {}
     ns.Changed()
 end)

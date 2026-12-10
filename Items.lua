@@ -120,13 +120,15 @@ local function EnumID(enumTable, name, fallback)
     return fallback
 end
 
+local weaponKeys
 local function WeaponKey(subclassID)
     subclassID = AsNumber(subclassID)
     if not subclassID then
         return nil
     end
-    local e = Enum and Enum.ItemWeaponSubclass
-    local map = {
+    if not weaponKeys then
+        local e = Enum and Enum.ItemWeaponSubclass
+        weaponKeys = {
         [EnumID(e, "Axe1H", 0)] = "axe1h",
         [EnumID(e, "Axes1H", 0)] = "axe1h",
         [EnumID(e, "Axe2H", 1)] = "axe2h",
@@ -158,8 +160,9 @@ local function WeaponKey(subclassID)
         [EnumID(e, "Wands", 19)] = "wand",
         [EnumID(e, "FishingPole", 20)] = "fishing",
         [EnumID(e, "FishingPoles", 20)] = "fishing",
-    }
-    return map[subclassID]
+        }
+    end
+    return weaponKeys[subclassID]
 end
 
 local function ArmorKind(subclassID)
@@ -221,6 +224,7 @@ end
 local pendingIDs = {}
 local pendingAt = {}
 local failedLoads = {}
+local quietPending = {}
 
 -- Asking again on every hover queues another load event, and that event used
 -- to rebuild the open tooltip. One request a second is enough.
@@ -236,6 +240,9 @@ function ns.RequestItem(itemID)
             if context.requested[itemID] then return end
             context.requested[itemID] = true
         end
+        local now = GetTime and GetTime() or 0
+        if quietPending[itemID] and now - quietPending[itemID] < 1 then return end
+        quietPending[itemID] = now
         if C_Item and C_Item.RequestLoadItemDataByID then
             pcall(C_Item.RequestLoadItemDataByID, itemID)
         elseif GetItemInfo then
@@ -568,11 +575,33 @@ local function IsSetLine(lower)
     return false
 end
 
+-- Whole words only, so "undying" and "Deathmist" are not on-death lines.
+local function HasPhrase(text, phrase)
+    return text:find("%f[%a]" .. phrase .. "%f[%A]") ~= nil
+end
+
+local function IsDeathLine(lower)
+    -- The wearer is already dead. The blast is not spell damage.
+    if HasPhrase(lower, "dying") or HasPhrase(lower, "you die") or HasPhrase(lower, "wearer dies") then
+        return true
+    end
+    if HasPhrase(lower, "your death") or HasPhrase(lower, "upon death") or HasPhrase(lower, "on death") then
+        return true
+    end
+    if HasPhrase(lower, "while dead") or HasPhrase(lower, "when dead") then
+        return true
+    end
+    return false
+end
+
 local function IsProcLine(lower)
     if Has(lower, "chance on") or Has(lower, "when struck") or Has(lower, "chance to proc") then
         return true
     end
     if Has(lower, "a chance to") or Has(lower, "has a chance") then
+        return true
+    end
+    if IsDeathLine(lower) then
         return true
     end
     return false
@@ -934,13 +963,45 @@ local PERCENT_KEY = {
     dodge = true, parry = true, block = true, haste = true, expertise = true,
 }
 
--- Level is scored anyway, with a note. A red "Requires Level 60" must not
--- mark the piece unusable, or the comparison never runs.
+-- Level, a skill rank, and reputation are scored anyway, with a note.
+-- A red "Requires Level 35" or "Requires Blacksmithing (175)" must not mark
+-- the piece unusable, or the comparison never runs. Class lines still do.
 local function LevelRequirementLine(lower)
     return lower:find("requires level", 1, true) ~= nil or lower:find("required level", 1, true) ~= nil
 end
 
-local function MarkRedRequirement(text, flags)
+-- "Requires Blacksmithing (175)", "Requires Riding (75)", "Requires Sword (1)".
+local function SkillRequirementLine(lower)
+    if LevelRequirementLine(lower) or lower:find("requires", 1, true) == nil then
+        return false
+    end
+    return lower:find("%(%s*%d+%s*%)") ~= nil
+end
+
+local function ReputationRequirementLine(lower)
+    if lower:find("requires", 1, true) == nil then
+        return false
+    end
+    return lower:find("friendly", 1, true) ~= nil
+        or lower:find("honored", 1, true) ~= nil
+        or lower:find("revered", 1, true) ~= nil
+        or lower:find("exalted", 1, true) ~= nil
+end
+
+local function RememberRequirement(flags, text)
+    if flags.reqNote and flags.reqNote:find(text, 1, true) then
+        return
+    end
+    if flags.reqNote then
+        flags.reqNote = flags.reqNote .. " " .. text
+    else
+        flags.reqNote = text
+    end
+end
+
+-- typed is true for a tooltip-data line the client already marked as a
+-- requirement or an error. The shown tooltip has no line type, only color.
+local function MarkRedLine(text, flags, typed)
     if type(text) ~= "string" then
         return
     end
@@ -948,13 +1009,21 @@ local function MarkRedRequirement(text, flags)
     if LevelRequirementLine(lower) then
         return
     end
+    if SkillRequirementLine(lower) or ReputationRequirementLine(lower) then
+        RememberRequirement(flags, text)
+        return
+    end
     local dualWieldLine = Has(lower, "dual wield") or Has(lower, "dual-wield")
     local classLine = Has(lower, "classes:") or Has(lower, "class:")
     local metDualWield = dualWieldLine and CanDualWield(ns.ClassFile())
-    if not metDualWield and (classLine or Has(lower, "requires") or Has(lower, "cannot")) then
+    if not metDualWield and (typed or classLine or Has(lower, "requires") or Has(lower, "cannot")) then
         flags.cannot = true
         flags.reason = classLine and "Your class cannot equip this." or "You do not meet a requirement on this item."
     end
+end
+
+local function MarkRedRequirement(text, flags)
+    MarkRedLine(text, flags, false)
 end
 
 -- id, enchant, four gems, and suffix, plus bonus ids and modifiers.
@@ -1183,18 +1252,9 @@ function ns.ParseItem(link)
                         local text = LineText(line)
                         if text then
                             if ColorRed(line) then
-                                local lower = text:lower()
-                                if not LevelRequirementLine(lower) then
-                                    local e = Enum and Enum.TooltipDataLineType
-                                    local typed = e and (line.type == e.UsageRequirement or line.type == e.ErrorLine or line.type == e.DisabledLine)
-                                    local dualWieldLine = Has(lower, "dual wield") or Has(lower, "dual-wield")
-                                    local classLine = Has(lower, "classes:") or Has(lower, "class:")
-                                    local metDualWield = dualWieldLine and CanDualWield(ns.ClassFile())
-                                    if not metDualWield and (typed or classLine or Has(lower, "requires") or Has(lower, "cannot")) then
-                                        flags.cannot = true
-                                        flags.reason = classLine and "Your class cannot equip this." or "You do not meet a requirement on this item."
-                                    end
-                                end
+                                local e = Enum and Enum.TooltipDataLineType
+                                local typed = e and (line.type == e.UsageRequirement or line.type == e.ErrorLine or line.type == e.DisabledLine)
+                                MarkRedLine(text, flags, typed and true or false)
                             end
                             ParseLine(text, tipFound, tipWeapon, flags)
                         end
@@ -1652,7 +1712,7 @@ local function CollectPartners()
     if not gearOnly and context and context.partners then
         return context.partners
     end
-    local gen = ns.bagSig and (ns.bagSig .. "|" .. tostring(ns.partnerGen or 0)) or nil
+    local gen = ns.bagSig and (ns.partnerGen or 0) or nil
     if not gearOnly and not context and gen and partnerMemo and partnerMemoGen == gen then
         return partnerMemo
     end
@@ -1736,11 +1796,12 @@ local function PartnerScore(candidate, class, weights, kind)
         ns.RequestItem(candidate.id)
         return nil, true
     end
-    if item.flags.cannot then
+    if item.flags.cannot or item.flags.reqNote then
         return nil, false
     end
     -- Stats can score before the item record arrives. The load event refreshes
     -- the line, and HardReject then drops anything over level or unusable.
+    -- A skill or reputation gate is reqNote, and that piece is not a partner.
     local total = ns.Score(item.stats, weights, kind, ns.WeaponType(candidate.meta))
     if context then
         scores = scores or {}
@@ -1970,7 +2031,8 @@ EvaluateItem = function(link, guid, specOverride, phaseOverride)
 
     local class = ns.ClassFile()
     local reject = ns.HardReject(class, meta)
-    -- Too low to wear it, or plate and mail that train at 40. Still score it.
+    -- Too low to wear it, plate and mail that train at 40, or a skill rank
+    -- and reputation the character has not reached. Still score those.
     -- Class and weapon restrictions stay a hard stop.
     local levelReason = nil
     if reject == "Requires a higher level." or reject == "Plate is trained at level 40." or reject == "Mail is trained at level 40." then
@@ -2120,9 +2182,14 @@ EvaluateItem = function(link, guid, specOverride, phaseOverride)
         base.equippedScore = equippedScore
         base.slotText = slotText
         base.note = note
-        if levelReason then
+        local reqNote = parsed.flags.reqNote
+        if levelReason or reqNote then
             base.levelLocked = true
-            base.reason = levelReason
+            if levelReason and reqNote then
+                base.reason = levelReason .. " " .. reqNote
+            else
+                base.reason = levelReason or reqNote
+            end
         end
         return base
     end
@@ -2416,8 +2483,16 @@ end
 local function ItemDataLoaded(itemID, success)
     -- Quiet auction requests also invalidate their temporary reads, without
     -- triggering tooltip/advisor rebuilds for every auction item.
-    ns.scanDataGen = (ns.scanDataGen or 0) + 1
-    if type(itemID) ~= "number" or ns.Secret(itemID) or pendingIDs[itemID] ~= true then
+    if type(itemID) ~= "number" or ns.Secret(itemID) then
+        return
+    end
+    -- Other players' items and duplicate load notifications must not throw
+    -- away the auction's entire parse/score context.
+    if quietPending[itemID] or pendingIDs[itemID] then
+        quietPending[itemID] = nil
+        ns.scanDataGen = (ns.scanDataGen or 0) + 1
+    end
+    if pendingIDs[itemID] ~= true then
         return
     end
     -- Auction scoring asks for a lot of gear at once. Applying each load now
@@ -2527,12 +2602,21 @@ function ns.FlushDeferredItemLoads()
     end
 end
 
+local equipmentTipQueued = false
 local function RefreshOpenTooltip()
     if ns.InvalidateScores then
         ns.InvalidateScores()
     end
-    if ns.RefreshTooltip then
-        ns.RefreshTooltip()
+    if equipmentTipQueued then return end
+    local function refresh()
+        equipmentTipQueued = false
+        if ns.RefreshTooltip then ns.RefreshTooltip() end
+    end
+    if C_Timer and C_Timer.After then
+        equipmentTipQueued = true
+        C_Timer.After(0, refresh)
+    else
+        refresh()
     end
 end
 

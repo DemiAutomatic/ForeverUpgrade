@@ -17,12 +17,18 @@ local _, ns = ...
 -- Arcane intellect is 0.85 because Arcane Blast grants 15% of intellect as
 -- spell damage per stack, and Arcane Wrath adds spell power equal to 5% of
 -- maximum mana. Flat mana keeps its own weight, because it does not get the
--- Arcane Blast conversion. Retribution intellect is 0.10 after Champion of
--- the Light was cut in half.
+-- Arcane Blast conversion. Retribution intellect in the level-60 row is
+-- 0.20. Champion of the Light converts 60% of intellect into spell damage,
+-- about 0.33 at that row's spell power, so 0.20 stays on the low side.
 -- 12 Nov 2026 retune, from ForeverDB's level-60 PvE gear weights (client
 -- 1.60.1.70888) and the 3 Nov Mental Dexterity change. Haste is per 1%.
 -- Tank armor is per point of armor. Survival is melee. Protection paladin
 -- spell power matches that gear list. These rows are not a full simulation.
+-- 6 Dec 2026 check against the 1 Dec stamina hotfix and the 4-5 Dec class
+-- pass. Flat health converts at 15 health per stamina. Rows retuned below:
+-- Elemental mana, Enhancement Maelstrom, Protection seal speed, Assassination
+-- Mutilate, and bear threat. A flat damage buff or nerf that does not reorder
+-- stats is left alone.
 
 ns.TREE_ORDER = {
     WARRIOR = { "arms", "fury", "protection" },
@@ -276,19 +282,24 @@ ns.WEIGHTS = {
         -- Level 60 is one list: stamina, defense to 440, spell power,
         -- intellect, strength. Agility is avoided. Armor stays at 0.07 so a
         -- plate gap does not drown stamina. Two-hand stays under main-hand.
+        -- 6 Dec 2026: Righteous Fury threat is 80% (was 33%). Seal damage
+        -- is about 18% lower and the absorb is the whole hit (was half).
+        -- Spell power stays third because that absorb replaced threat.
+        -- Both phases keep the fast one-hander. At 60, 2 DPS still beats
+        -- one second.
         protection = {
             leveling = {
                 sta = 1, sp = 0.9, holyDmg = 0.75, str = 0.45, ap = 0.22,
                 block = 4, blockValue = 0.2, hit = 3, expertise = 2,
                 def = 0.2, armor = 0.03, int = 0.28, agi = 0.12,
-                dpsMH = 3.5, dps2h = 1.5, speedMH = -5, crit = 2,
+                dpsMH = 3.5, dps2h = 1.5, speedMH = -6, crit = 2,
             },
             max = {
                 sta = 1, def = 1.1, sp = 0.7, holyDmg = 0.55,
                 int = 0.45, str = 0.35, ap = 0.3,
                 block = 3, parry = 2, dodge = 2, blockValue = 0.15,
                 armor = 0.07, hit = 3, crit = 2, mp5 = 0.4, agi = 0.12,
-                dpsMH = 1.5, dps2h = 1,
+                dpsMH = 1.5, dps2h = 1, speedMH = -2,
             },
         },
         -- Unsealed Wrath, the first build on the page. Holy Shock wants more
@@ -356,15 +367,18 @@ ns.WEIGHTS = {
         -- Two daggers. A slower dagger is the higher top end, so speed is a
         -- small plus on both hands. 1 agility is 1 attack power; raw attack
         -- power has to be more than twice the agility to win.
+        -- 6 Dec 2026: Mutilate is 100% weapon damage and 50% more against a
+        -- poisoned target (was 90% and 20%). Weapon DPS and the slow-dagger
+        -- plus both rise. Poison damage rose too, so the speed plus stays small.
         assassination = {
             leveling = {
-                dpsMH = 6, dpsOH = 3, speedMH = 4, speedOH = 2,
+                dpsMH = 7, dpsOH = 3.5, speedMH = 4.5, speedOH = 2.5,
                 hit = 12, expertise = 12, agi = 1, crit = 8,
                 str = 0.4, ap = 0.4, sta = 0.2,
             },
             max = {
                 expertise = 16, hit = 15, agi = 1, ap = 0.45, str = 0.4,
-                dpsMH = 4.5, dpsOH = 2.2, speedMH = 3, speedOH = 2,
+                dpsMH = 5.5, dpsOH = 2.7, speedMH = 3.5, speedOH = 2.5,
                 crit = 9, sta = 0.2,
             },
         },
@@ -382,6 +396,8 @@ ns.WEIGHTS = {
         -- Leveling attack power is 0.55 so more than twice the attack power
         -- beats one agility, matching the 4 Nov page. Max speed stays:
         -- 90 DPS at 2.8 beats 100 DPS at 1.9, about 11 times the DPS weight.
+        -- Hemorrhage, Rupture, and Garrote rose together on 4-5 Dec 2026,
+        -- so that ratio stays.
         subtlety = {
             leveling = {
                 dpsMH = 6.5, dpsOH = 3, speedMH = 9, speedOH = 5,
@@ -435,29 +451,36 @@ ns.WEIGHTS = {
     SHAMAN = {
         -- Leveling: spell damage, crit, a little hit, intellect, MP5,
         -- spirit, stamina. Same-level fights do not need much hit.
+        -- 6 Dec 2026: Call of Thunder halves the mana cost of Lightning Bolt
+        -- and Chain Lightning. Intellect and MP5 drop. Intellect stays above
+        -- MP5 on a real piece: 10 intellect beats 6 mana per 5.
         elemental = {
             leveling = {
                 sp = 1, nature = 0.85, fire = 0.4, crit = 7, hit = 5,
-                int = 0.45, mp5 = 0.32, spi = 0.18, sta = 0.12,
+                int = 0.4, mp5 = 0.2, spi = 0.12, sta = 0.12,
             },
             max = {
                 sp = 1, nature = 0.9, fire = 0.35, hit = 14, crit = 11,
-                int = 0.5, mp5 = 0.8, spi = 0.1, sta = 0.2, haste = 3,
+                int = 0.4, mp5 = 0.5, spi = 0.06, sta = 0.2, haste = 3,
             },
         },
         -- Mental Dexterity is 100% of intellect as attack power after the
         -- 13 Nov 2026 hotfix, so intellect stays under strength at 60.
         -- Speed 20 keeps a 3.3 two-hander unless the faster one is about 2 DPS higher.
+        -- 6 Dec 2026: Maelstrom Weapon at 5/5 gives 9% spell hit and 15%
+        -- Lightning Bolt damage per stack. Hit moves next to expertise.
+        -- Spell hit on gear is worth less than melee hit. Haste sits just
+        -- under crit, from the 22 Nov stat page.
         enhancement = {
             leveling = {
                 dps2h = 8, dpsMH = 4, speed2h = 22,
                 int = 1, str = 0.85, ap = 0.42, spi = 0.35, agi = 0.3, sta = 0.2,
-                hit = 8, expertise = 8, sp = 0.25, nature = 0.2, crit = 6,
+                hit = 8, expertise = 8, spellHit = 4, sp = 0.3, nature = 0.25, crit = 6,
             },
             max = {
                 dps2h = 7, dpsMH = 4, speed2h = 20,
-                hit = 14, expertise = 12, str = 1, ap = 0.5, int = 0.75,
-                sp = 0.4, nature = 0.3, agi = 0.3, crit = 6, sta = 0.25,
+                hit = 13, expertise = 12, spellHit = 8, str = 1, ap = 0.5, int = 0.75,
+                sp = 0.45, nature = 0.35, agi = 0.3, crit = 6, haste = 5, sta = 0.25,
             },
         },
         -- Leveling: healing, crit, intellect, spirit, MP5, stamina.
@@ -572,14 +595,18 @@ ns.WEIGHTS = {
         },
         -- Bear blends the threat list with armor, defense to 440, stamina,
         -- agility, and dodge. Armor is 0.10. Crushing blows cannot be removed.
+        -- 6 Dec 2026: Lacerate's weapon damage per stack doubled, and the
+        -- threat multipliers on Maul, Lacerate, and Primal Bite dropped.
+        -- Weapon DPS is a little lower because each point of it makes less
+        -- threat. The extra dodge and armor are talents, not gear weights.
         feraltank = {
             leveling = {
-                dpsMH = 6, dps2h = 6, expertise = 13, hit = 12, crit = 10,
+                dpsMH = 5.5, dps2h = 5.5, expertise = 13, hit = 12, crit = 10,
                 agi = 0.85, str = 0.65, ap = 0.32, fap = 0.38, sta = 0.4,
                 armor = 0.04, dodge = 2, def = 0.3,
             },
             max = {
-                dpsMH = 4, dps2h = 4, expertise = 14, hit = 12,
+                dpsMH = 3.5, dps2h = 3.5, expertise = 14, hit = 12,
                 armor = 0.10, def = 1.1, sta = 1, agi = 0.9, dodge = 6,
                 str = 0.6, ap = 0.3, fap = 0.35, crit = 8, int = 0.05,
             },
@@ -607,7 +634,7 @@ ns.STAT_GROUPS = {
             { key = "sta", label = "Stamina", short = "Sta" },
             { key = "int", label = "Intellect", short = "Int" },
             { key = "spi", label = "Spirit", short = "Spi" },
-            { key = "health", label = "Health (else Stamina / 10)", short = "Health" },
+            { key = "health", label = "Health (else Stamina / 15)", short = "Health" },
             { key = "mana", label = "Mana (else Intellect / 15)", short = "Mana" },
         },
     },
@@ -799,8 +826,11 @@ function ns.ResolveWeight(weights, key)
         end
         return 0
     end
+    -- 1 Dec 2026: 1 stamina is 15 health above 20 stamina. Flat health uses
+    -- that ratio. Stamina point weights are not scaled, because armor and
+    -- avoidance multiply the same larger pool.
     if key == "health" and weights.sta then
-        return weights.sta / 10
+        return weights.sta / 15
     end
     if key == "mana" and weights.int then
         return weights.int / 15
@@ -1019,10 +1049,11 @@ function ns.FromRating(key, amount)
     return amount / per
 end
 
--- Procs.lua holds the measured rows. A hit is priced from the weapon in hand:
+-- Procs.lua holds the rows. A hit is priced from the weapon in hand:
 -- procs per minute, or a chance times 60 / speed. Damage per second is that
 -- rate times the average hit, over 60. An extra attack is another swing.
 -- A buff is the amount times how often it is up.
+-- A per-level gain uses the player's level. With no level yet, that is 60.
 local PROC_STAT_ORDER = {
     "str", "agi", "sta", "int", "spi", "ap", "rap", "armor",
     "hit", "crit", "parry", "dodge", "haste",
@@ -1052,6 +1083,33 @@ local function ProcUptime(rate, duration)
     return 1 - math.exp(-rate * duration / 60)
 end
 
+local function ProcDamage(entry)
+    local dmg = entry.dmg
+    if type(dmg) ~= "number" or dmg <= 0 then
+        return 0
+    end
+    local gain = entry.ppl
+    if type(gain) ~= "number" or gain == 0 then
+        return dmg
+    end
+    local level = ns.PlayerLevel and ns.PlayerLevel()
+    if type(level) ~= "number" then
+        level = 60
+    end
+    local base = entry.baseLevel
+    if type(base) ~= "number" then
+        base = 0
+    end
+    if level < base then
+        level = base
+    end
+    local cap = entry.maxLevel
+    if type(cap) == "number" and cap > 0 and level > cap then
+        level = cap
+    end
+    return dmg + gain * (level - base)
+end
+
 function ns.ApplyProcEntry(entry, stats, flags)
     if type(entry) ~= "table" or type(stats) ~= "table" or type(flags) ~= "table" then
         return false
@@ -1061,8 +1119,9 @@ function ns.ApplyProcEntry(entry, stats, flags)
         return false
     end
     local procDps = 0
-    if type(entry.dmg) == "number" and entry.dmg > 0 then
-        procDps = procDps + entry.dmg * rate / 60
+    local hit = ProcDamage(entry)
+    if hit > 0 then
+        procDps = procDps + hit * rate / 60
     end
     if type(entry.swings) == "number" and entry.swings > 0
         and type(stats.dps) == "number" and type(stats.speed) == "number" and stats.speed > 0 then

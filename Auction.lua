@@ -428,7 +428,10 @@ local function IdleStatus()
         return "Open the auction house and press Scan." .. clock
     end
     if scanKind == "auctionator" and savedWhen then
-        return "Auctionator prices from " .. AgeText(savedWhen) .. ". Shift-click Scan to read the house directly."
+        if left > 0 then
+            return "Auctionator prices from " .. AgeText(savedWhen) .. ". Named items you have not opened can be missing. Full read in " .. FormatLeft(left) .. "."
+        end
+        return "Auctionator prices from " .. AgeText(savedWhen) .. ". Press Scan to read every listing."
     end
     if savedWhen then
         return "Saved scan from " .. AgeText(savedWhen) .. "." .. clock
@@ -459,8 +462,9 @@ local function StartReplicate()
 end
 
 -- Auctionator's summary scan hands over one row per item variant: itemKey plus
--- the lowest price. The game turns that key into the real item link, including
--- the random suffix. A link we cannot build is left out.
+-- the lowest price. The game link is used when the client already has it.
+-- Otherwise a random suffix is resolved from the wago suffix table. A suffix
+-- that table does not know is left out.
 local function LinkFromAuctionKey(itemKey)
     local id = type(itemKey) == "table" and itemKey.itemID
     if not id or id <= 0 or (itemKey.battlePetSpeciesID or 0) ~= 0 then
@@ -479,8 +483,12 @@ local function LinkFromAuctionKey(itemKey)
             end
         end
     end
-    if (itemKey.itemSuffix or 0) == 0 then
+    local suffix = itemKey.itemSuffix or 0
+    if suffix == 0 then
         return "item:" .. id
+    end
+    if ns.SuffixLink then
+        return ns.SuffixLink(id, suffix)
     end
     return nil
 end
@@ -814,7 +822,11 @@ function scanner:Start(force)
         ns.Print("Open the auction house first.")
         return
     end
-    if not force then
+    -- A full read includes named items. Auctionator's price list does not,
+    -- until each listing has been opened. Use that list only while the full
+    -- read is on its 15 minute limit.
+    local left = self:CooldownLeft()
+    if not force and left > 0 then
         local ref = SummaryScan()
         if ref then
             self.token = (self.token or 0) + 1
@@ -824,7 +836,7 @@ function scanner:Start(force)
                 ref:InitiateScan()
             end)
             if ok then
-                SetStatus("Scanning with Auctionator. Waiting for its results...")
+                SetStatus("Refreshing Auctionator's prices. Named items you have not opened can be missing. Full read in " .. FormatLeft(left) .. ".")
                 if UpdateScanButton then
                     UpdateScanButton()
                 end
@@ -835,7 +847,7 @@ function scanner:Start(force)
                     end
                     self.state = "idle"
                     self.viaSummary = nil
-                    SetStatus("Auctionator didn't finish. Shift-click Scan to read the house directly.")
+                    SetStatus("Auctionator didn't finish. Shift-click Scan to read every listing.")
                     if UpdateScanButton then
                         UpdateScanButton()
                     end
@@ -846,7 +858,6 @@ function scanner:Start(force)
             self.viaSummary = nil
         end
     end
-    local left = self:CooldownLeft()
     if left > 0 and not force then
         if self:HasData() then
             self:ReadExisting("Using the last scan. A new scan is ready in " .. FormatLeft(left) .. ".")
@@ -1437,7 +1448,14 @@ StartScore = function(announce, fromStorm)
         if announce then
             local _, affordable, slotsHit = Bucket()
             local from = scanKind == "auctionator" and " from Auctionator" or ""
-            ns.Print("Auction scan: " .. #candidates .. " gear items" .. from .. ", " .. affordable .. " upgrades in " .. slotsHit .. " slots within " .. BudgetLabel() .. ".")
+            local note = ""
+            if scanKind == "auctionator" then
+                local left = scanner:CooldownLeft()
+                if left > 0 then
+                    note = " Named items you have not opened can be missing until a full read in " .. FormatLeft(left) .. "."
+                end
+            end
+            ns.Print("Auction scan: " .. #candidates .. " gear items" .. from .. ", " .. affordable .. " upgrades in " .. slotsHit .. " slots within " .. BudgetLabel() .. "." .. note)
         end
     end
 
@@ -2085,7 +2103,7 @@ function EnsureFrame()
     scan:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Scan the auction house")
-        GameTooltip:AddLine("Uses Auctionator's summary scan when that addon is installed, and scores gear from item stats so the game stays responsive. Shift-click reads every listing directly.", 1, 1, 1, true)
+        GameTooltip:AddLine("Reads every listing, so a named item is included before you open it. That read can run once every 15 minutes. While it is cooling down, Scan refreshes Auctionator's prices, and a named item you have not opened can be missing. Shift-click tries a full read anyway.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     scan:SetScript("OnLeave", function()

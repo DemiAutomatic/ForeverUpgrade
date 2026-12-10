@@ -1,10 +1,12 @@
--- Measured Forever procs.
+-- Weapon procs with a Forever number.
 -- Source: https://github.com/wowsims/forever/issues/964
--- and the sim database on 2026-11-30.
---
--- A row is here when a log measured it (an EV file) or the game files
--- state the rate. Observed fits and vanilla carry-overs stay out.
+-- Measured rows are the 2026-11-30 import.
+-- Later rows are log fits that are still observed or temporary.
+-- The rate is the latest issue 964 PPM when that table names one.
+-- A measured rate replaces the fit when it lands.
+-- Vanilla and TBC carry-overs with no Forever count stay out.
 -- Damage per second is the average hit times the proc rate.
+-- A hit that grows by level is the spell base plus its per-level gain.
 -- A damage-over-time hit is its tick times the number of ticks.
 -- An extra attack is one more swing of this weapon.
 -- A stat buff is the amount times how often it is up.
@@ -113,6 +115,76 @@ ns.ITEM_PROCS = {
     [286430] = { name = "Toofbreak", ppm = 2, dmg = 42.0 }, -- Toofbreaker
     [286650] = { name = "Ablaze", ppm = 1.95, dmg = 90.0 }, -- Pyromancer's Baton
     [287005] = { name = "Dismember", ppm = 0.6, dmg = 670.0 }, -- Sword of Dismemberment
+
+    -- Observed and temporary log fits. The issue 964 PPM wins over the older sim rate.
+    [647] = { name = "Destiny", ppm = 1.05, duration = 12, stats = { str = 200 } }, -- Destiny
+    [810] = { name = "Frostbolt", ppm = 4.6, dmg = 50 }, -- Hammer of the Northern Wind
+    [870] = { name = "Fireball", ppm = 0.9, dmg = 322 }, -- Fiery War Axe
+    [871] = { name = "Flurry Axe", ppm = 1.75, swings = 1 }, -- Flurry Axe
+    [899] = { name = "Poison", ppm = 1.1, dmg = 15 }, -- Venom Web Fang
+    [1318] = { name = "Shadow Bolt", ppm = 1.7, dmg = 84 }, -- Night Reaver
+    [1482] = { name = "Shadow Bolt", ppm = 1.95, dmg = 42 }, -- Shadowfang
+    [1726] = { name = "Poison", ppm = 0.85, dmg = 150 }, -- Poison-tipped Bone Spear
+    [1982] = { name = "Shadow Bolt", ppm = 1.8, dmg = 231 }, -- Nightblade
+    [2000] = { name = "Arcane Blast", ppm = 0.9, dmg = 85, ppl = 1 }, -- Archeus
+    [2099] = { name = "Flaming Cannonball", ppm = 4, dmg = 49 }, -- Dwarven Hand Cannon
+    [2163] = { name = "Shadow Bolt", ppm = 1, dmg = 125 }, -- Shadowblade
+    [2256] = { name = "Shadow Bolt", ppm = 0.95, dmg = 30 }, -- Skeletal Club
+    [2915] = { name = "Fireball", ppm = 1, dmg = 400 }, -- Taran Icebreaker
+    [3078] = { name = "Pierce Heart", ppm = 2.1, dmg = 42 }, -- Naga Heartpiercer
+    [3194] = { name = "Shadow Bolt", ppm = 1.85, dmg = 70 }, -- Black Malice
+    [3336] = { name = "Rend", ppm = 0.95, dmg = 30 }, -- Flesh Piercer
+    [3822] = { name = "Shadow Bolt", ppm = 2, dmg = 35 }, -- Runic Darkblade
+    [4446] = { name = "Poison", ppm = 3.9, dmg = 25 }, -- Blackvenom Blade
+    [4449] = { name = "Poison", ppm = 2.1, dmg = 30 }, -- Naraxis' Fang
+    [5752] = { name = "Poison", ppm = 2.1, dmg = 30 }, -- Wyvern Tailspike
+    [6469] = { name = "Venom Shot", ppm = 1.85, dmg = 28 }, -- Venomstrike
+    [6681] = { name = "Thornspike", ppm = 3.1, dmg = 45 }, -- Thornspike
+    [6738] = { name = "Rend", ppm = 1, dmg = 85 }, -- Bleeding Crescent
+    [6909] = { name = "Corrosive Poison", ppm = 2, dmg = 28 }, -- Strike of the Hydra
+    [7730] = { name = "Frost Blast", ppm = 2, dmg = 133 }, -- Cobalt Crusher
+    [7959] = { name = "Blight", ppm = 0.9, dmg = 460 }, -- Blight
+    [8190] = { name = "Wound", ppm = 1, dmg = 75 }, -- Hanzo Sword
+    [8708] = { name = "Forging Strike", ppm = 1.85, dmg = 112 }, -- Hammer of Expertise
+    [9412] = { name = "Fire Blast", ppm = 4, dmg = 28 }, -- Galgann's Fireblaster
+    [10567] = { name = "Quill Shot", ppm = 2.85, dmg = 33 }, -- Quillshooter
+    [10626] = { name = "Enrage", ppm = 2, duration = 15, stats = { ap = 102 } }, -- Ragehammer
+    [10627] = { name = "Bludgeon", ppm = 2.85, dmg = 126 }, -- Bludgeon of the Grinning Dog
+    [11635] = { name = "Corrosive Poison", ppm = 1.95, dmg = 91 }, -- Hookfang Shanker
+    [11902] = { name = "Lightning Bolt", ppm = 1.95, dmg = 98 }, -- Linken's Sword of Mastery
+    [12531] = { name = "Searing Blast", ppm = 2.8, dmg = 56 }, -- Searing Needle
+    [12583] = { name = "Fatal Wound", ppm = 1, dmg = 448 }, -- Blackhand Doomsaw
+    [12777] = { name = "Blaze", ppm = 1, dmg = 200 }, -- Blazing Rapier
+    [12791] = { name = "Rend", ppm = 1.95, dmg = 98 }, -- Barman Shanker
+    [12792] = { name = "Fireball", ppm = 1, dmg = 264 }, -- Volcanic Hammer
+    [12794] = { name = "Chain Lightning", ppm = 0.9, dmg = 125 }, -- Masterwork Stormhammer
+    [12969] = { name = "Seeping Willow", ppm = 0.9, dmg = 255 }, -- Seeping Willow
+    [13051] = { name = "Shadow Bolt", ppm = 1, dmg = 150 }, -- Witchfury
+    [13053] = { name = "Shadow Bolt", ppm = 0.75, dmg = 231 }, -- Doombringer
+    [13054] = { name = "Wound", ppm = 0.9, dmg = 130 }, -- Grim Reaper
+    [13057] = { name = "Rend", ppm = 0.9, dmg = 98 }, -- Bloodpike
+    [13146] = { name = "Flaming Shell", ppm = 3.75, dmg = 38.5 }, -- Shell Launcher Shotgun
+    [13399] = { name = "Rend", ppm = 2.05, dmg = 140 }, -- Gargoyle Shredder Talons
+    [13408] = { name = "Soul Breaker", ppm = 1.85, dmg = 100 }, -- Soul Breaker
+    [13984] = { name = "Frost Blast", ppm = 2, dmg = 105 }, -- Darrowspike
+    [14531] = { name = "Weakening Disease", ppm = 3, dmg = 105 }, -- Frightskull Shaft
+    [15418] = { name = "Lightning Bolt", ppm = 2.05, dmg = 252 }, -- Shimmering Platinum Warhammer
+    [15814] = { name = "Rend", ppm = 1.05, dmg = 80 }, -- Hameya's Slayer
+    [17738] = { name = "Poison", ppm = 2.05, dmg = 91 }, -- Claw of Celebras
+    [17752] = { name = "Shadow Bolt", ppm = 1.95, dmg = 70 }, -- Satyr's Lash
+    [18498] = { name = "Hedgecutter", ppm = 1.95, dmg = 42 }, -- Hedgecutter
+    [19099] = { name = "Frost Blast", ppm = 1.35, dmg = 45 }, -- Glacial Blade
+    [19100] = { name = "Lightning Bolt", ppm = 1.35, dmg = 45 }, -- Electrified Dagger
+    [19324] = { name = "Brain Damage", ppm = 0.5, dmg = 250 }, -- The Lobotomizer
+    [274271] = { name = "Grass Killer", ppm = 1.9, dmg = 63 }, -- Deadhead Blade
+    [274952] = { name = "Bolder'ok Boulder", ppm = 1.85, dmg = 98 }, -- Jom-jom's Gabbar
+    [275439] = { name = "Blunderflame", ppm = 1.95, dmg = 56 }, -- Blunderflame Bone Bow
+    [279876] = { name = "Poison", ppm = 1.95, dmg = 20 }, -- Plaguefang
+    [282561] = { name = "Burning Shell", ppm = 5.25, dmg = 21 }, -- Siegebreaker's Blaster
+    [282703] = { name = "Puncture", ppm = 4, dmg = 21 }, -- Needletooth's Needletooth
+    [284386] = { name = "Fire Blast", ppm = 0.75, dmg = 84 }, -- Whipfang's Skinsearer
+    [285102] = { name = "Poison", ppm = 3.65, dmg = 24 }, -- Darkmist Dirk
+    [285332] = { name = "Puncture", ppm = 2.45, dmg = 90 }, -- Puncturing Spear
 
 }
 

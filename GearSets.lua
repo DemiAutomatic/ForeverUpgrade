@@ -328,7 +328,7 @@ local function UpdateSet(set, setID, equipped, visible)
             elseif stored then
                 WriteSlot(set.slots, slot, stored)
             elseif id then
-                WriteSlot(set.slots, slot, OnlyLink(visible, id))
+                WriteSlot(set.slots, slot, OnlyLink(visible(), id))
             else
                 WriteSlot(set.slots, slot, nil)
             end
@@ -403,7 +403,13 @@ function ns.SyncGearSets(mode)
         return
     end
     ns.gearSetsSeen = true
-    local visible = VisibleLinks()
+    -- Most sets already remember every link. Only walk bags when a missing
+    -- piece actually needs resolving; share that walk across all sets.
+    local found
+    local function visible()
+        if not found then found = VisibleLinks() end
+        return found
+    end
     local keep = {}
     local order = {}
     local changed = false
@@ -896,7 +902,7 @@ end
 
 function ns.RefreshGearSets()
     local frame = ns.frame
-    if not frame or not frame.gearNote then
+    if not frame or not frame.gearNote or not frame:IsShown() then
         return
     end
     if frame.gearFollow and ns.char then

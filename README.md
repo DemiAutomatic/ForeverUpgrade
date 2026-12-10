@@ -56,7 +56,7 @@ Hover an item and run `/fu pin`. Hover another item for the same slot to compare
 
 Open the auction house, then `/fu ah`, or right-click the minimap button.
 
-Set a budget in gold and press Scan. A budget of 0 has no limit. The list keeps the best upgrade for each slot that fits the budget.
+Set a budget in gold and press Scan. Scan reads every listing. That read can run once every 15 minutes. While it is cooling down, Scan refreshes Auctionator's prices, and a named item you have not opened can be missing. Shift-click Scan tries a full read anyway. A budget of 0 has no limit. The list keeps the best upgrade for each slot that fits the budget.
 
 **Shared budget** makes that gold the most for the whole shopping list. Off, it is the most you will pay for one item.
 
@@ -65,3 +65,7 @@ The sort is either the largest upgrade or the most upgrade per gold.
 Click a result to search it on the Buy tab. Shift-click links it in chat.
 
 `/fu scan` starts a scan. `/fu ah budget 50` sets the budget to 50 gold.
+
+## Performance checks
+
+Bag scoring uses a single inventory snapshot and yields between items after about 2 ms, with a maximum of 12 items per callback. Results update after the complete pass. Gear-set discovery reads bags only when a saved link is missing, and equipment-swap tooltip refreshes coalesce into one callback. Unrelated item-load notifications do not clear the auction scoring context.

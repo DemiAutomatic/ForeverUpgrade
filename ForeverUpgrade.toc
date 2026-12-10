@@ -18,6 +18,7 @@ Spec.lua
 Racials.lua
 Items.lua
 Tooltip.lua
+Suffixes.lua
 Advisors.lua
 GearSets.lua
 Options.lua

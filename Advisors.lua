@@ -7,10 +7,14 @@ local _, ns = ...
 -- can point at it.
 
 local marked = {}
+local questMarked = {}
 local weakShown = {}
 local running = false
 local queued = false
 local lastBagSig = nil
+local bagSnapshot, snapshotSig
+local snapshotDirty = true
+local bagWork
 
 local function BagCount()
     local n = NUM_BAG_SLOTS
@@ -183,17 +187,18 @@ local function HideJunk(button)
     SuppressJunk(button)
 end
 
-local function HideMarked()
-    for button in pairs(marked) do
+local function HideMarked(group)
+    group = group or marked
+    for button in pairs(group) do
         if button._fuArrow then
             button._fuArrow:Hide()
         end
         RestoreJunk(button)
+        group[button] = nil
     end
-    marked = {}
 end
 
-local function ShowArrow(button, red, green, blue, anchor, coin)
+local function ShowArrow(button, red, green, blue, anchor, coin, group)
     if not button or not button.CreateTexture then
         return
     end
@@ -220,10 +225,19 @@ local function ShowArrow(button, red, green, blue, anchor, coin)
     end
     arrow:Show()
     HideJunk(button)
-    marked[button] = true
+    group = group or marked
+    group[button] = true
 end
 
 local function EachBagButton(fn)
+    local seen, visit = {}, fn
+    fn = function(button)
+        if type(button) ~= "table" or seen[button] then return end
+        seen[button] = true
+        local visible = button.IsVisible or button.IsShown
+        if not visible or not visible(button) then return end
+        visit(button)
+    end
     local function frameButtons(frame)
         if not frame then
             return
@@ -334,7 +348,11 @@ local function Consider(link, best, pending)
 end
 
 local function BagSignature()
+    if not snapshotDirty and bagSnapshot then
+        return snapshotSig, bagSnapshot
+    end
     local bits = {}
+    local links, seen = {}, {}
     local ids = BagIds()
     for i = 1, #ids do
         local bag = ids[i]
@@ -343,28 +361,43 @@ local function BagSignature()
         for slot = 1, n do
             local link = ContainerLink(bag, slot)
             if type(link) == "string" then
-                bits[#bits + 1] = (ns.ItemIdentity and ns.ItemIdentity(link)) or "x"
+                local identity = (ns.ItemIdentity and ns.ItemIdentity(link)) or link
+                bits[#bits + 1] = identity
+                if not seen[identity] then
+                    seen[identity] = true
+                    links[#links + 1] = link
+                end
             else
                 bits[#bits + 1] = "-"
             end
         end
     end
-    return table.concat(bits, "/")
+    snapshotSig, bagSnapshot = table.concat(bits, "/"), links
+    snapshotDirty = false
+    return snapshotSig, bagSnapshot
 end
 
-local function ScanBags()
-    local best = {}
-    local pending = false
-    local ids = BagIds()
-    for i = 1, #ids do
-        local bag = ids[i]
-        local n = ContainerSize(bag)
-        for slot = 1, n do
-            pending = Consider(ContainerLink(bag, slot), best, pending)
+-- Commit a complete snapshot only. Cold tooltip parses can be expensive, so
+-- stop between items after 2 ms (or 12 items without a profiling clock).
+local function ScanBags(links, sig, stamp)
+    if not bagWork or bagWork.sig ~= sig or bagWork.stamp ~= stamp then
+        bagWork = { sig = sig, stamp = stamp, links = links, index = 1, best = {}, pending = false }
+    end
+    local work = bagWork
+    local started = debugprofilestop and debugprofilestop()
+    local count = 0
+    while work.index <= #work.links do
+        work.pending = Consider(work.links[work.index], work.best, work.pending)
+        work.index = work.index + 1
+        count = count + 1
+        if C_Timer and C_Timer.After and work.index <= #work.links
+            and (count >= 12 or (started and debugprofilestop() - started >= 2)) then
+            return false, true
         end
     end
-    ns.bagBest = best
-    return pending
+    ns.bagBest = work.best
+    bagWork = nil
+    return work.pending, false
 end
 
 local function MarkBags()
@@ -498,14 +531,22 @@ local function QuestIcon(button)
     return nil
 end
 
-local function QuestChoiceButton(index)
-    local button = _G["QuestRewardItem" .. index] or _G["QuestInfoRewardsFrameQuestInfoItem" .. index]
+local function QuestRewardButton(kind, index, choices)
+    local frame = QuestInfoRewardsFrame
+    if frame and type(frame.RewardButtons) == "table" then
+        for _, button in pairs(frame.RewardButtons) do
+            if button.type == kind and button.GetID and button:GetID() == index then
+                return button
+            end
+        end
+    end
+    local position = kind == "reward" and choices + index or index
+    local button = _G["QuestRewardItem" .. position] or _G["QuestInfoRewardsFrameQuestInfoItem" .. position]
     if button then
         return button
     end
-    local frame = QuestInfoRewardsFrame
     if frame and type(frame.RewardButtons) == "table" then
-        return frame.RewardButtons[index]
+        return frame.RewardButtons[position]
     end
     return nil
 end
@@ -565,6 +606,7 @@ end
 -- the vendor coin. The coin is only the choice that sells for the most when
 -- no choice is an upgrade for worn gear or any assigned set.
 local function RowUpgrade(row)
+    if not row.link then return "pending" end
     local result = row.result
     if result and result.verdict == "pending" then
         return "pending"
@@ -585,13 +627,13 @@ local function PaintQuestRewards(rows)
     for i = 1, #rows do
         local row = rows[i]
         local state = RowUpgrade(row)
-        if state == "pending" then
+        if state == "pending" or (state == "upgrade" and not row.button) then
             pending = true
             if row.kind ~= "reward" then
                 choicePending = true
             end
         elseif state == "upgrade" and row.button then
-            ShowArrow(row.button, 0.25, 1, 0.45, QuestIcon(row.button))
+            ShowArrow(row.button, 0.25, 1, 0.45, QuestIcon(row.button), false, questMarked)
             if row.kind ~= "reward" then
                 choiceUpgrade = true
             end
@@ -619,7 +661,7 @@ local function PaintQuestRewards(rows)
         return true
     end
     if bestButton then
-        ShowArrow(bestButton, 1, 1, 1, QuestIcon(bestButton), true)
+        ShowArrow(bestButton, 1, 1, 1, QuestIcon(bestButton), true, questMarked)
     end
     return pending
 end
@@ -632,22 +674,27 @@ local function MarkQuest()
         return false
     end
     local count = GetNumQuestChoices()
-    if type(count) ~= "number" or ns.Secret(count) or count < 1 then
+    if type(count) ~= "number" or ns.Secret(count) or count < 0 then
         return false
     end
     local rows = {}
-    for i = 1, count do
-        local link = GetQuestItemLink("choice", i)
+    local function add(kind, i)
+        local link = GetQuestItemLink(kind, i)
         if type(link) ~= "string" or ns.Secret(link) then
             link = nil
         end
         local result = link and ns.Evaluate(link) or nil
         rows[#rows + 1] = {
-            button = QuestChoiceButton(i),
-            kind = "choice",
+            button = QuestRewardButton(kind, i, count),
+            kind = kind,
             result = result,
             link = link,
         }
+    end
+    for i = 1, count do add("choice", i) end
+    local rewards = type(GetNumQuestRewards) == "function" and GetNumQuestRewards() or 0
+    if type(rewards) == "number" and not ns.Secret(rewards) then
+        for i = 1, rewards do add("reward", i) end
     end
     return PaintQuestRewards(rows)
 end
@@ -776,6 +823,39 @@ local function MarkQuestLog()
         rows[#rows + 1] = { button = row.button, kind = row.kind, result = result, link = link }
     end
     return PaintQuestRewards(rows)
+end
+
+-- Quest markers have their own small, coalesced job. A cold bag scan can span
+-- many frames or restart on incoming data; it must not hold up reward arrows.
+local questWaiting = false
+local function RequestQuestRefresh()
+    if questWaiting then return end
+    questWaiting = true
+    local attempts = 0
+    local function paint()
+        attempts = attempts + 1
+        HideMarked(questMarked)
+        local ok, pending = pcall(function()
+            if not ns.ready or not ns.char or ns.char.enabled == false then return false end
+            local turnIn = MarkQuest()
+            local questLog = MarkQuestLog()
+            return turnIn or questLog
+        end)
+        if ok and pending and attempts < 10 and C_Timer and C_Timer.After then
+            C_Timer.After(0.2, paint)
+        else
+            questWaiting = false
+            if not ok and not ns.questAdvisorReported then
+                ns.questAdvisorReported = true
+                ns.Print("Quest advisor error: " .. tostring(pending))
+            end
+        end
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0, paint)
+    else
+        paint()
+    end
 end
 
 local function MarkMerchant()
@@ -1300,7 +1380,9 @@ local function MarkWeak()
         return false
     end
     HideWeak()
-    ShowWeak(SlotButton(best.row.name, slots[best.row.slot]))
+    if FrameShown(CharacterFrame) or FrameShown(PaperDollFrame) then
+        ShowWeak(SlotButton(best.row.name, slots[best.row.slot]))
+    end
     if InspectingSelf() then
         ShowWeak(SlotButton(best.row.inspect, slots[best.row.slot]))
     end
@@ -1412,7 +1494,10 @@ local function AuctionRowLink(row)
     end
     local suffix = key.itemSuffix
     if type(suffix) == "number" and not ns.Secret(suffix) and suffix ~= 0 then
-        return string.format("item:%d::::::%d", id, suffix)
+        if ns.SuffixLink then
+            return ns.SuffixLink(id, suffix)
+        end
+        return nil
     end
     return "item:" .. id
 end
@@ -1559,10 +1644,10 @@ end
 
 local function PaintAuctionNames()
     for cell in pairs(auctionCells) do
-        PaintAuctionCell(cell)
+        if ButtonOnScreen(cell) then PaintAuctionCell(cell) end
     end
     for cell in pairs(browseCells) do
-        PaintBrowseCell(cell)
+        if ButtonOnScreen(cell) then PaintBrowseCell(cell) end
     end
 end
 
@@ -1709,41 +1794,46 @@ local function DoRefresh()
         lastBagSig = nil
         ns.bagSig = nil
         ns.bagsSettled = false
+        bagWork = nil
         return
     end
     -- Moving around loads other people's items and can fire bag updates that
     -- do not change your bags. Scoring every slot again on those events is
     -- what stutters a bag tooltip. A real bag change still rescans, and a
     -- merchant, loot, or weight change sets advisorFull so it is not skipped.
-    local sig = BagSignature()
+    local sig, links = BagSignature()
     local stamp = tostring(ns.evalStamp or 0) .. "|" .. tostring(ns.cacheGen or 0)
     local full = ns.advisorFull
-    ns.advisorFull = false
-    if full then
-        ns.bagsSettled = false
-    end
     if not full and ns.bagsSettled and sig == lastBagSig and stamp == ns.bagStamp then
         return
     end
-    local bagsChanged = sig ~= lastBagSig
-    lastBagSig = sig
+    local bagsChanged = sig ~= ns.bagSig
     ns.bagSig = sig
-    ns.bagStamp = stamp
     if bagsChanged and ns.DropWeaponScores then
         ns.DropWeaponScores()
     end
     local before = BestKey(ns.bagBest)
-    HideMarked()
     local pending = false
     if ns.char.bagAdvisor ~= false then
-        if ScanBags() then
-            pending = true
-        end
-        if MarkBags() then
-            pending = true
+        if not ns.bagsSettled or sig ~= lastBagSig or stamp ~= ns.bagStamp then
+            local waiting, working = ScanBags(links, sig, stamp)
+            if working then
+                return true
+            end
+            pending = waiting
         end
     else
         ns.bagBest = nil
+        bagWork = nil
+    end
+    lastBagSig = sig
+    ns.bagStamp = stamp
+    ns.advisorFull = false
+    HideMarked()
+    if ns.char.bagAdvisor ~= false then
+        if MarkBags() then
+            pending = true
+        end
     end
     if MarkLoot() then
         pending = true
@@ -1755,12 +1845,6 @@ local function DoRefresh()
         pending = true
     end
     if MarkWeak() then
-        pending = true
-    end
-    if MarkQuest() then
-        pending = true
-    end
-    if MarkQuestLog() then
         pending = true
     end
     if pending then
@@ -1780,8 +1864,12 @@ end
 local HookFrames
 
 function ns.RefreshAdvisors(reason)
+    if reason ~= "bag" then RequestQuestRefresh() end
+    snapshotDirty = true
     if reason ~= "bag" then
         ns.advisorFull = true
+        -- Item loads/gear/weights can change scores halfway through a pass.
+        bagWork = nil
     end
     queued = true
     if running then
@@ -1795,17 +1883,23 @@ function ns.RefreshAdvisors(reason)
             return
         end
         queued = false
-        attempts = attempts + 1
-        local ok, err = pcall(function()
+        local ok, more = pcall(function()
             if HookFrames then
                 HookFrames()
             end
-            DoRefresh()
+            return DoRefresh()
         end)
         if not ok and not ns.advisorReported then
             ns.advisorReported = true
-            ns.Print("Advisor error: " .. tostring(err))
+            ns.Print("Advisor error: " .. tostring(more))
+            bagWork = nil
         end
+        if ok and more and C_Timer and C_Timer.After then
+            queued = true
+            C_Timer.After(0, pump)
+            return
+        end
+        attempts = attempts + 1
         -- A missing server item must not rescan every bag five times a second
         -- forever. Item-load/bag/UI events can start a fresh attempt later.
         if queued and attempts < 10 and C_Timer and C_Timer.After then
@@ -1842,10 +1936,12 @@ end
 ns.On("LOOT_OPENED", OnAdvisorEvent)
 ns.On("LOOT_SLOT_CHANGED", OnAdvisorEvent)
 ns.On("LOOT_CLOSED", OnAdvisorEvent)
-ns.On("QUEST_COMPLETE", OnAdvisorEvent)
-ns.On("QUEST_ITEM_UPDATE", OnAdvisorEvent)
-ns.On("QUEST_FINISHED", OnAdvisorEvent)
+ns.On("QUEST_DETAIL", RequestQuestRefresh)
+ns.On("QUEST_COMPLETE", RequestQuestRefresh)
+ns.On("QUEST_ITEM_UPDATE", RequestQuestRefresh)
+ns.On("QUEST_FINISHED", RequestQuestRefresh)
 ns.On("BANKFRAME_OPENED", OnAdvisorEvent)
+ns.On("BANKFRAME_CLOSED", OnAdvisorEvent)
 ns.On("MERCHANT_SHOW", OnAdvisorEvent)
 ns.On("MERCHANT_UPDATE", OnAdvisorEvent)
 ns.On("MERCHANT_CLOSED", OnAdvisorEvent)
@@ -1867,18 +1963,10 @@ local function HookQuestLog()
     end
     ns._fuQuestLogHook = true
     if type(QuestInfo_Display) == "function" then
-        hooksecurefunc("QuestInfo_Display", function(template)
-            if type(template) == "table" and template.questLog then
-                ns.RefreshAdvisors()
-            end
-        end)
+        hooksecurefunc("QuestInfo_Display", RequestQuestRefresh)
     end
     if type(QuestFrameItems_Update) == "function" then
-        hooksecurefunc("QuestFrameItems_Update", function(questState)
-            if questState == "QuestLog" then
-                ns.RefreshAdvisors()
-            end
-        end)
+        hooksecurefunc("QuestFrameItems_Update", RequestQuestRefresh)
     end
 end
 
