@@ -14,7 +14,7 @@ Open settings with `/fu`, the minimap button, or the addon compartment icon.
 
 Bags, loot, and quest rewards can show an arrow on a useful item. Turn each of those on or off under **Upgrade suggestions** in settings. **Other specializations** adds your other specs to the tooltip.
 
-In bags, loot, and quest rewards, an arrow means the item beats what you are wearing, or beats the piece saved in one of your equipment sets with an assigned specialization. On a quest, if nothing is an upgrade, a coin marks the choice that vendors for the most.
+Bag and loot arrows compare against your equipped gear with your active spec's weights. On a quest, an arrow also appears when a reward beats the piece saved in one of your equipment sets. If nothing is an upgrade, a coin marks the choice that vendors for the most.
 
 The character sheet marks the equipped piece that is helping the least.
 

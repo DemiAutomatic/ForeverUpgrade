@@ -229,23 +229,51 @@ local function ShowArrow(button, red, green, blue, anchor, coin, group)
     group[button] = true
 end
 
+local function EachContainerFrame(visit)
+    local seen = {}
+    local function add(frame)
+        if type(frame) ~= "table" or seen[frame] then return end
+        seen[frame] = true
+        visit(frame)
+    end
+    add(ContainerFrameCombinedBags)
+    if type(ContainerFrameUtil_EnumerateContainerFrames) == "function" then
+        for _, frame in ContainerFrameUtil_EnumerateContainerFrames() do add(frame) end
+    end
+    if ContainerFrameContainer and type(ContainerFrameContainer.ContainerFrames) == "table" then
+        for _, frame in pairs(ContainerFrameContainer.ContainerFrames) do add(frame) end
+    end
+    local count = NUM_CONTAINER_FRAMES
+    if type(count) ~= "number" or ns.Secret(count) or count < 1 then count = 13 end
+    for i = 1, count do add(_G["ContainerFrame" .. i]) end
+end
+
 local function EachBagButton(fn)
     local seen, visit = {}, fn
     fn = function(button)
         if type(button) ~= "table" or seen[button] then return end
         seen[button] = true
         local visible = button.IsVisible or button.IsShown
-        if not visible or not visible(button) then return end
+        if type(visible) ~= "function" then return end
+        local ok, shown = pcall(visible, button)
+        if not ok or ns.Secret(shown) or not shown then return end
         visit(button)
     end
     local function frameButtons(frame)
         if not frame then
             return
         end
-        if type(frame.Items) == "table" then
-            for i = 1, #frame.Items do
-                fn(frame.Items[i])
+        -- Forever can expose pooled, unnamed buttons only through this
+        -- iterator. Nil buttons during layout are holes, not the end.
+        if type(frame.EnumerateValidItems) == "function" then
+            local ok, iter, state, start = pcall(frame.EnumerateValidItems, frame)
+            if ok and type(iter) == "function" then
+                for _, button in iter, state, start do fn(button) end
+                return
             end
+        end
+        if type(frame.Items) == "table" then
+            for _, button in pairs(frame.Items) do fn(button) end
         end
         local name = frame.GetName and frame:GetName()
         if type(name) ~= "string" then
@@ -262,7 +290,7 @@ local function EachBagButton(fn)
             end
         end
     end
-    frameButtons(ContainerFrameCombinedBags)
+    EachContainerFrame(frameButtons)
     local function walkList(list)
         if type(list) ~= "table" then
             return
@@ -289,13 +317,6 @@ local function EachBagButton(fn)
         for n = 1, 2 do
             walkFrame(_G[prefixes[p] .. n])
         end
-    end
-    local frames = NUM_CONTAINER_FRAMES
-    if type(frames) ~= "number" or ns.Secret(frames) or frames < 1 then
-        frames = 13
-    end
-    for i = 1, frames do
-        frameButtons(_G["ContainerFrame" .. i])
     end
     for i = 1, 28 do
         local button = _G["BankFrameItem" .. i]
@@ -325,27 +346,11 @@ local function BagIds()
     return ids
 end
 
--- Use the same recommendation for bags, loot and quest rewards. A piece can
--- lose to worn gear and still improve an assigned equipment set.
-local function UpgradeState(link, result)
-    if not link then return "pending" end
-    if result and result.verdict == "pending" then return "pending" end
-    if result and result.verdict == "upgrade" and not result.levelLocked then
-        return "upgrade"
-    end
-    if type(link) == "string" and type(ns.GearSetUpgrade) == "function" then
-        return ns.GearSetUpgrade(link)
-    end
-end
-
 local function Consider(link, best, pending)
     if type(link) ~= "string" then
         return pending
     end
     local result = ns.Evaluate(link)
-    -- Warm saved-set comparisons inside the budgeted scan, and retry if a
-    -- set's item data is missing even when the worn comparison is complete.
-    if UpgradeState(link, result) == "pending" then pending = true end
     if result.verdict == "pending" then
         return true
     end
@@ -422,20 +427,20 @@ local function MarkBags()
     end
     local pending = false
     EachBagButton(function(button)
-        local bag, slot = ButtonBagSlot(button)
-        if not bag then
+        local ok, bag, slot = pcall(ButtonBagSlot, button)
+        if not ok or not bag then
             return
         end
         local link = ContainerLink(bag, slot)
         if not link then
             return
         end
-        local state = UpgradeState(link, ns.Evaluate(link))
-        if state == "pending" then
+        local result = ns.Evaluate(link)
+        if result.verdict == "pending" then
             pending = true
             return
         end
-        if state == "upgrade" then
+        if result.verdict == "upgrade" and not result.levelLocked then
             ShowArrow(button, 0.25, 1, 0.45)
         end
     end)
@@ -450,11 +455,11 @@ local function MarkLootButton(button, slot, pending)
     if type(link) ~= "string" or ns.Secret(link) then
         return pending
     end
-    local state = UpgradeState(link, ns.Evaluate(link))
-    if state == "pending" then
+    local result = ns.Evaluate(link)
+    if result.verdict == "pending" then
         return true
     end
-    if state == "upgrade" and button then
+    if result.verdict == "upgrade" and not result.levelLocked and button then
         ShowArrow(button, 0.25, 1, 0.45)
     end
     return pending
@@ -622,7 +627,18 @@ end
 -- the vendor coin. The coin is only the choice that sells for the most when
 -- no choice is an upgrade for worn gear or any assigned set.
 local function RowUpgrade(row)
-    return UpgradeState(row.link, row.result)
+    if not row.link then return "pending" end
+    local result = row.result
+    if result and result.verdict == "pending" then
+        return "pending"
+    end
+    if result and result.verdict == "upgrade" and not result.levelLocked then
+        return "upgrade"
+    end
+    if type(row.link) ~= "string" or type(ns.GearSetUpgrade) ~= "function" then
+        return nil
+    end
+    return ns.GearSetUpgrade(row.link)
 end
 
 local function PaintQuestRewards(rows)
@@ -1416,7 +1432,11 @@ local function BagUpgrade(itemLink)
     if type(itemLink) ~= "string" or ns.Secret(itemLink) then
         return false
     end
-    return UpgradeState(itemLink, ns.Evaluate(itemLink)) == "upgrade"
+    local result = ns.Evaluate(itemLink)
+    if not result or result.verdict == "pending" then
+        return false
+    end
+    return result.verdict == "upgrade" and not result.levelLocked
 end
 
 local function RefreshBaganator()
@@ -1865,12 +1885,12 @@ end
 local HookFrames
 
 function ns.RefreshAdvisors(reason)
-    if reason ~= "bag" then RequestQuestRefresh() end
+    if reason ~= "bag" and reason ~= "layout" then RequestQuestRefresh() end
     snapshotDirty = true
     if reason ~= "bag" then
         ns.advisorFull = true
         -- Item loads/gear/weights can change scores halfway through a pass.
-        bagWork = nil
+        if reason ~= "layout" then bagWork = nil end
     end
     queued = true
     if running then
@@ -1971,12 +1991,40 @@ local function HookQuestLog()
     end
 end
 
+local bagShownHooks = setmetatable({}, { __mode = "k" })
+local bagUpdateHooks = setmetatable({}, { __mode = "k" })
+local bagGenerateHooked = false
+local function BagLayoutChanged()
+    ns.RefreshAdvisors("layout")
+end
+
+local function HookBagFrame(frame)
+    if type(frame) ~= "table" then return end
+    if not bagShownHooks[frame] and type(frame.HookScript) == "function" then
+        bagShownHooks[frame] = true
+        frame:HookScript("OnShow", BagLayoutChanged)
+    end
+    if not bagUpdateHooks[frame] and type(frame.UpdateItems) == "function"
+        and type(hooksecurefunc) == "function" then
+        bagUpdateHooks[frame] = true
+        hooksecurefunc(frame, "UpdateItems", BagLayoutChanged)
+    end
+end
+
 HookFrames = function()
     HookBrowse()
     HookAuctionator()
     RegisterBaganator()
     HookQuestLog()
-    HookFrame(ContainerFrameCombinedBags)
+    EachContainerFrame(HookBagFrame)
+    if not bagGenerateHooked and type(ContainerFrame_GenerateFrame) == "function"
+        and type(hooksecurefunc) == "function" then
+        bagGenerateHooked = true
+        hooksecurefunc("ContainerFrame_GenerateFrame", function(frame)
+            HookBagFrame(frame)
+            BagLayoutChanged()
+        end)
+    end
     HookFrame(LootFrame)
     HookFrame(MerchantFrame)
     HookFrame(CharacterFrame)
@@ -1991,13 +2039,6 @@ HookFrames = function()
     HookFrame(QuestFrame)
     HookFrame(QuestMapFrame)
     HookFrame(BankFrame)
-    local frames = NUM_CONTAINER_FRAMES
-    if type(frames) ~= "number" or ns.Secret(frames) or frames < 1 then
-        frames = 13
-    end
-    for i = 1, frames do
-        HookFrame(_G["ContainerFrame" .. i])
-    end
 end
 
 ns.On("PLAYER_ENTERING_WORLD", function()
