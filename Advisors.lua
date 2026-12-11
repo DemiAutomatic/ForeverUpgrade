@@ -325,11 +325,27 @@ local function BagIds()
     return ids
 end
 
+-- Use the same recommendation for bags, loot and quest rewards. A piece can
+-- lose to worn gear and still improve an assigned equipment set.
+local function UpgradeState(link, result)
+    if not link then return "pending" end
+    if result and result.verdict == "pending" then return "pending" end
+    if result and result.verdict == "upgrade" and not result.levelLocked then
+        return "upgrade"
+    end
+    if type(link) == "string" and type(ns.GearSetUpgrade) == "function" then
+        return ns.GearSetUpgrade(link)
+    end
+end
+
 local function Consider(link, best, pending)
     if type(link) ~= "string" then
         return pending
     end
     local result = ns.Evaluate(link)
+    -- Warm saved-set comparisons inside the budgeted scan, and retry if a
+    -- set's item data is missing even when the worn comparison is complete.
+    if UpgradeState(link, result) == "pending" then pending = true end
     if result.verdict == "pending" then
         return true
     end
@@ -414,12 +430,12 @@ local function MarkBags()
         if not link then
             return
         end
-        local result = ns.Evaluate(link)
-        if result.verdict == "pending" then
+        local state = UpgradeState(link, ns.Evaluate(link))
+        if state == "pending" then
             pending = true
             return
         end
-        if result.verdict == "upgrade" and not result.levelLocked then
+        if state == "upgrade" then
             ShowArrow(button, 0.25, 1, 0.45)
         end
     end)
@@ -434,11 +450,11 @@ local function MarkLootButton(button, slot, pending)
     if type(link) ~= "string" or ns.Secret(link) then
         return pending
     end
-    local result = ns.Evaluate(link)
-    if result.verdict == "pending" then
+    local state = UpgradeState(link, ns.Evaluate(link))
+    if state == "pending" then
         return true
     end
-    if result.verdict == "upgrade" and not result.levelLocked and button then
+    if state == "upgrade" and button then
         ShowArrow(button, 0.25, 1, 0.45)
     end
     return pending
@@ -606,18 +622,7 @@ end
 -- the vendor coin. The coin is only the choice that sells for the most when
 -- no choice is an upgrade for worn gear or any assigned set.
 local function RowUpgrade(row)
-    if not row.link then return "pending" end
-    local result = row.result
-    if result and result.verdict == "pending" then
-        return "pending"
-    end
-    if result and result.verdict == "upgrade" and not result.levelLocked then
-        return "upgrade"
-    end
-    if type(row.link) ~= "string" or type(ns.GearSetUpgrade) ~= "function" then
-        return nil
-    end
-    return ns.GearSetUpgrade(row.link)
+    return UpgradeState(row.link, row.result)
 end
 
 local function PaintQuestRewards(rows)
@@ -1411,11 +1416,7 @@ local function BagUpgrade(itemLink)
     if type(itemLink) ~= "string" or ns.Secret(itemLink) then
         return false
     end
-    local result = ns.Evaluate(itemLink)
-    if not result or result.verdict == "pending" then
-        return false
-    end
-    return result.verdict == "upgrade" and not result.levelLocked
+    return UpgradeState(itemLink, ns.Evaluate(itemLink)) == "upgrade"
 end
 
 local function RefreshBaganator()
