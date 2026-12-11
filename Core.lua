@@ -185,6 +185,7 @@ local function SlashHelp()
     ns.Print("/fu pin compares the hovered item with the next one.  /fu pin clear")
     ns.Print("/fu ah  opens the auction scan.  /fu scan  starts it.  /fu ah budget 50")
     ns.Print("/fu minimap  hides or shows the minimap button.")
+    ns.Print("/fu bags  reports bag-arrow status and refreshes visible bags.")
 end
 
 function ns.Slash(msg)
@@ -205,6 +206,10 @@ function ns.Slash(msg)
     end
     if cmd == "help" then
         SlashHelp()
+        return
+    end
+    if cmd == "bags" then
+        if ns.DebugBags then ns.DebugBags() end
         return
     end
     if cmd == "minimap" then

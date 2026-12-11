@@ -7,6 +7,7 @@ local _, ns = ...
 -- can point at it.
 
 local marked = {}
+local bagMarked = {}
 local questMarked = {}
 local weakShown = {}
 local running = false
@@ -48,36 +49,28 @@ local function ContainerSize(bag)
     return 0
 end
 
+local function ButtonValue(button, method)
+    if type(button) ~= "table" or type(button[method]) ~= "function" then return nil end
+    local ok, value = pcall(button[method], button)
+    if ok and not ns.Secret(value) then return value end
+end
+
 local function ButtonBagSlot(button)
-    local name = button.GetName and button:GetName()
+    local slot = ButtonValue(button, "GetContainerSlotID") or ButtonValue(button, "GetSlotID")
+    if type(slot) ~= "number" or slot <= 0 then slot = ButtonValue(button, "GetID") end
+    if type(slot) ~= "number" or slot <= 0 then return nil end
+    local name = ButtonValue(button, "GetName")
     if type(name) == "string" and name:match("^BankFrameItem%d+$") then
-        local slot = button:GetID()
-        if type(slot) == "number" and not ns.Secret(slot) and slot > 0 then
-            return -1, slot
-        end
+        return -1, slot
     end
-    if button.GetBagID then
-        local bag = button:GetBagID()
-        local slot = button:GetID()
-        if type(bag) == "number" and not ns.Secret(bag) and type(slot) == "number" and not ns.Secret(slot) and slot > 0 then
-            return bag, slot
-        end
+    local bag = ButtonValue(button, "GetBankTabID") or ButtonValue(button, "GetBagID")
+    if type(bag) ~= "number" and type(button.bag) == "number" and not ns.Secret(button.bag) then
+        bag = button.bag
     end
-    if type(button.bag) == "number" and not ns.Secret(button.bag) and button.GetID then
-        local slot = button:GetID()
-        if type(slot) == "number" and not ns.Secret(slot) and slot > 0 then
-            return button.bag, slot
-        end
+    if type(bag) ~= "number" then
+        bag = ButtonValue(ButtonValue(button, "GetParent"), "GetID")
     end
-    local parent = button.GetParent and button:GetParent()
-    if parent and parent.GetID and button.GetID then
-        local bag = parent:GetID()
-        local slot = button:GetID()
-        if type(bag) == "number" and not ns.Secret(bag) and type(slot) == "number" and not ns.Secret(slot) and slot > 0 then
-            return bag, slot
-        end
-    end
-    return nil
+    if type(bag) == "number" then return bag, slot end
 end
 
 local function Arrow(button, anchor)
@@ -112,6 +105,7 @@ local function Arrow(button, anchor)
             end
             pcall(host.SetFrameLevel, host, level)
         end
+        host:Show()
     end
     arrow:ClearAllPoints()
     -- Quest rows pass the item icon. That arrow is larger and sits in the
@@ -215,6 +209,15 @@ local function ShowArrow(button, red, green, blue, anchor, coin, group)
         if type(anchor) == "table" and anchor.GetObjectType and anchor ~= button then
             arrow:SetSize(16, 16)
         end
+    elseif group == bagMarked then
+        -- Use our shipped texture rather than depending on a client UI asset.
+        arrow:SetTexture("Interface\\AddOns\\ForeverUpgrade\\Media\\UpgradeArrow")
+        arrow:SetTexCoord(0, 1, 0, 1)
+        if arrow.SetDesaturated then pcall(arrow.SetDesaturated, arrow, false) end
+        arrow:SetVertexColor(1, 1, 1)
+        arrow:ClearAllPoints()
+        arrow:SetSize(16, 16)
+        arrow:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
     else
         arrow:SetTexture("Interface\\Buttons\\UI-MicroStream-Green")
         arrow:SetTexCoord(0, 1, 1, 0)
@@ -421,30 +424,157 @@ local function ScanBags(links, sig, stamp)
     return work.pending, false
 end
 
-local function MarkBags()
-    if not ns.char or ns.char.bagAdvisor == false then
-        return false
+local bagPaintRunning = false
+local bagPaintAgain = false
+local bagPaintReport
+local RefreshBaganator
+
+local function HideBagArrow(button)
+    if not bagMarked[button] then return end
+    if button._fuArrow then button._fuArrow:Hide() end
+    RestoreJunk(button)
+    bagMarked[button] = nil
+end
+
+local function PaintBagButton(button, report)
+    local visible = button.IsVisible or button.IsShown
+    if not visible or not visible(button) then
+        HideBagArrow(button)
+        return
     end
-    local pending = false
-    EachBagButton(function(button)
-        local ok, bag, slot = pcall(ButtonBagSlot, button)
-        if not ok or not bag then
+    local ok, bag, slot = pcall(ButtonBagSlot, button)
+    if not ok or not bag then
+        report.unresolved = report.unresolved + 1
+        HideBagArrow(button)
+        return
+    end
+    report.slots = report.slots + 1
+    local link = ContainerLink(bag, slot)
+    if not link then
+        HideBagArrow(button)
+        return
+    end
+    -- A pooled button may now represent a different item. Only retain the
+    -- last marker across pending data when it still belongs to this link.
+    if bagMarked[button] and bagMarked[button] ~= link then HideBagArrow(button) end
+    report.links = report.links + 1
+    local result = ns.Evaluate(link)
+    if result.verdict == "pending" then
+        report.pending = report.pending + 1
+    elseif result.verdict == "upgrade" and not result.levelLocked then
+        report.upgrades = report.upgrades + 1
+        local arrow, host = button._fuArrow, button._fuArrowHost
+        if bagMarked[button] ~= link or not arrow or not arrow:IsShown()
+            or not host or not host:IsShown() then
+            ShowArrow(button, 0.25, 1, 0.45, nil, false, bagMarked)
+            bagMarked[button] = link
+        end
+    else
+        HideBagArrow(button)
+    end
+    if bagMarked[button] and button._fuArrow and button._fuArrow:IsShown() then
+        report.painted = report.painted + 1
+    end
+end
+
+-- Visible markers are independent of the full inventory/best-item scan.
+-- Finish each small pass even when item-load events keep arriving; then
+-- repaint current state. One faulty item must not suppress every bag arrow.
+local function RequestBagRefresh()
+    bagPaintAgain = true
+    if bagPaintRunning then return end
+    bagPaintRunning = true
+    local work, report, index
+    local attempts = 0
+    local function step()
+        if not ns.ready or not ns.char or ns.char.enabled == false or ns.char.bagAdvisor == false then
+            HideMarked(bagMarked)
+            bagPaintReport = nil
+            bagPaintRunning = false
+            bagPaintAgain = false
+            if RefreshBaganator then RefreshBaganator() end
             return
         end
-        local link = ContainerLink(bag, slot)
-        if not link then
-            return
+        if not work then
+            bagPaintAgain = false
+            attempts = attempts + 1
+            report = { buttons = 0, slots = 0, links = 0, upgrades = 0, painted = 0,
+                pending = 0, unresolved = 0, errors = 0 }
+            work, index = {}, 1
+            local seen = {}
+            local ok, err = pcall(EachBagButton, function(button)
+                work[#work + 1] = button
+                seen[button] = true
+            end)
+            if not ok then report.errors = 1; report.error = tostring(err) end
+            report.buttons = #work
+            -- Do not blank all arrows before a multi-frame pass. Only clear
+            -- released/hidden buttons here; each live slot updates in place.
+            if ok then
+                for button in pairs(bagMarked) do
+                    if not seen[button] then HideBagArrow(button) end
+                end
+            end
         end
-        local result = ns.Evaluate(link)
-        if result.verdict == "pending" then
-            pending = true
-            return
+        local started = debugprofilestop and debugprofilestop()
+        local count = 0
+        while index <= #work do
+            local ok, err = pcall(PaintBagButton, work[index], report)
+            if not ok then
+                report.errors = report.errors + 1
+                report.error = report.error or tostring(err)
+            end
+            index = index + 1
+            count = count + 1
+            if C_Timer and C_Timer.After and index <= #work
+                and (count >= 12 or (started and debugprofilestop() - started >= 2)) then
+                C_Timer.After(0, step)
+                return
+            end
         end
-        if result.verdict == "upgrade" and not result.levelLocked then
-            ShowArrow(button, 0.25, 1, 0.45)
+        bagPaintReport = report
+        if RefreshBaganator then RefreshBaganator() end
+        local retry = report.pending > 0 and attempts < 10
+        work = nil
+        if (bagPaintAgain or retry) and C_Timer and C_Timer.After then
+            C_Timer.After(0.2, step)
+        else
+            bagPaintRunning = false
         end
-    end)
-    return pending
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(0, step) else step() end
+end
+
+function ns.DebugBags()
+    local report = bagPaintReport
+    ns.Print("Bag arrows: addon=" .. tostring(ns.char and ns.char.enabled ~= false)
+        .. ", bags=" .. tostring(ns.char and ns.char.bagAdvisor ~= false)
+        .. ", painting=" .. tostring(bagPaintRunning) .. ", inventory scan=" .. tostring(bagWork ~= nil))
+    if report then
+        ns.Print(string.format("Last paint: %d visible buttons, %d slots, %d links, %d upgrades, %d arrows; %d pending, %d unresolved, %d errors.",
+            report.buttons, report.slots, report.links, report.upgrades, report.painted,
+            report.pending, report.unresolved, report.errors))
+        if report.error then ns.Print(report.error) end
+    else
+        ns.Print("No visible-bag paint completed yet.")
+    end
+    local shown, visible = 0, 0
+    for button in pairs(bagMarked) do
+        local arrow = button._fuArrow
+        if arrow and arrow:IsShown() then shown = shown + 1 end
+        if arrow and arrow.IsVisible and arrow:IsVisible() then visible = visible + 1 end
+    end
+    ns.Print("Arrow textures now: " .. shown .. " shown, " .. visible .. " visible. Requesting a fresh paint.")
+    local link = ns.HoveredLink and ns.HoveredLink()
+    if type(link) == "string" then
+        local ok, result = pcall(ns.Evaluate, link)
+        if ok and type(result) == "table" then
+            ns.Print("Hovered item, bag comparison: " .. tostring(result.verdict)
+                .. ", score=" .. tostring(result.score) .. ", equipped=" .. tostring(result.equippedScore)
+                .. ", level locked=" .. tostring(result.levelLocked == true))
+        end
+    end
+    RequestBagRefresh()
 end
 
 local function MarkLootButton(button, slot, pending)
@@ -1439,7 +1569,7 @@ local function BagUpgrade(itemLink)
     return result.verdict == "upgrade" and not result.levelLocked
 end
 
-local function RefreshBaganator()
+RefreshBaganator = function()
     if type(Baganator) ~= "table" or type(Baganator.API) ~= "table" or type(Baganator.API.RequestItemButtonsRefresh) ~= "function" then
         return
     end
@@ -1851,11 +1981,6 @@ local function DoRefresh()
     ns.bagStamp = stamp
     ns.advisorFull = false
     HideMarked()
-    if ns.char.bagAdvisor ~= false then
-        if MarkBags() then
-            pending = true
-        end
-    end
     if MarkLoot() then
         pending = true
     end
@@ -1885,6 +2010,7 @@ end
 local HookFrames
 
 function ns.RefreshAdvisors(reason)
+    RequestBagRefresh()
     if reason ~= "bag" and reason ~= "layout" then RequestQuestRefresh() end
     snapshotDirty = true
     if reason ~= "bag" then
@@ -1994,6 +2120,7 @@ end
 local bagShownHooks = setmetatable({}, { __mode = "k" })
 local bagUpdateHooks = setmetatable({}, { __mode = "k" })
 local bagGenerateHooked = false
+local bagGlobalHooks = {}
 local function BagLayoutChanged()
     ns.RefreshAdvisors("layout")
 end
@@ -2017,6 +2144,12 @@ HookFrames = function()
     RegisterBaganator()
     HookQuestLog()
     EachContainerFrame(HookBagFrame)
+    for _, name in ipairs({ "ContainerFrame_Update", "OpenAllBags", "ToggleAllBags", "OpenBackpack", "ToggleBackpack" }) do
+        if not bagGlobalHooks[name] and type(_G[name]) == "function" and type(hooksecurefunc) == "function" then
+            bagGlobalHooks[name] = true
+            hooksecurefunc(name, BagLayoutChanged)
+        end
+    end
     if not bagGenerateHooked and type(ContainerFrame_GenerateFrame) == "function"
         and type(hooksecurefunc) == "function" then
         bagGenerateHooked = true

@@ -18,6 +18,8 @@ Bag and loot arrows compare against your equipped gear with your active spec's w
 
 The character sheet marks the equipped piece that is helping the least.
 
+If an active-spec upgrade has no bag arrow, open your bags and run `/fu bags`. It reports visible buttons, item links, upgrade results, rendered arrows, and item errors, then requests another paint. Hover the affected item while running it to include that item's bag comparison.
+
 An item you cannot wear yet still shows the comparison, and says why. It is not marked as a pickup.
 
 Healing gear is labeled on the tooltip. Specs that are not healing specs only treat a large gain on that piece as an upgrade.
@@ -69,3 +71,5 @@ Click a result to search it on the Buy tab. Shift-click links it in chat.
 ## Performance checks
 
 Bag scoring uses a single inventory snapshot and yields between items after about 2 ms, with a maximum of 12 items per callback. Results update after the complete pass. Gear-set discovery reads bags only when a saved link is missing, and equipment-swap tooltip refreshes coalesce into one callback. Unrelated item-load notifications do not clear the auction scoring context.
+
+Visible bag arrows have a separate budgeted refresh, so a long inventory scan or one failing item cannot block the other visible markers.
