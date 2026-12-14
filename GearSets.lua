@@ -372,7 +372,7 @@ function ns.FollowGearSet(setID)
         ns.SetPhase(phase)
     end
     if specChanged or phaseChanged then
-        local label = (ns.SPEC_LABEL and ns.SPEC_LABEL[spec]) or spec
+        local label = ns.SpecLabel and ns.SpecLabel(spec) or spec
         local extra = phase == "leveling" and ", Leveling" or phase == "max" and ", Level 60" or ""
         ns.Print(CleanName(set.name) .. " weights: " .. label .. extra .. ".")
     end
@@ -805,7 +805,7 @@ local function SpecText(spec)
     if type(spec) ~= "string" or spec == "" then
         return "Choose spec"
     end
-    return (ns.SPEC_LABEL and ns.SPEC_LABEL[spec]) or spec
+    return (ns.SpecLabel and ns.SpecLabel(spec)) or spec
 end
 
 local function PhaseText(phase)

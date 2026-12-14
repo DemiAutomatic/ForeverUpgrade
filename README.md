@@ -30,7 +30,9 @@ The spec normally follows your talents. Leveling weights are used while you leve
 
 In settings, pick a spec or leave it on Auto. Progression is Auto, Leveling, or Level 60.
 
-`/fu spec fury` forces a spec. `/fu auto` follows your talents again.
+**New spec** adds a specialization, such as Frost/Fire or Shockadin. Choose which built-in spec it starts from. That copies the leveling and level 60 weights, and you can edit them on **Stat weights**. While that spec is selected, rename it there or remove it. Removing it also clears it from any gear set that used it.
+
+`/fu spec fury` forces a spec. `/fu spec add Frost/Fire from frost` adds one. `/fu spec rename Shockadin` renames the spec you are using, when you added it. `/fu spec remove` deletes it. `/fu auto` follows your talents again.
 
 `/fu phase leveling`, `/fu phase max`, and `/fu phase auto` choose the weight row.
 
@@ -64,7 +66,11 @@ Set a budget in gold and press Scan. Scan reads every listing. That read can run
 
 The sort is either the largest upgrade or the most upgrade per gold.
 
-Click a result to search it on the Buy tab. Shift-click links it in chat.
+Use **Gear**, **Armor**, **Weapon**, and **Quality** to narrow the results. Gear chooses body armor, weapons (including off-hand items and relics), or accessories. Armor selects cloth, leather, mail, or plate; Weapon selects a weapon family or specific type, including shields and held off-hands. Armor and weapon preferences apply to their own categories, so you can keep plate armor and two-hand swords in the same list. Quality sets a minimum rarity.
+
+Filters update the existing results and shared-budget picks without another scan, and are saved per character. **Reset filters** clears them while keeping your budget and scoring settings.
+
+Click a slot to compare options. Click an option, or right-click a slot, to search it on the Buy tab. Shift-click links it in chat.
 
 `/fu scan` starts a scan. `/fu ah budget 50` sets the budget to 50 gold.
 

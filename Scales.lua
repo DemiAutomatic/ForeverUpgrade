@@ -795,6 +795,11 @@ function ns.DefaultWeights(class, spec, phase)
     if spec and byClass[spec] then
         return RowForPhase(byClass[spec], phase) or {}
     end
+    -- A spec you add has no built-in row. Reset falls back to the spec it was copied from.
+    local base = ns.CustomSpecBase and ns.CustomSpecBase(class, spec)
+    if base and base ~= spec and byClass[base] then
+        return RowForPhase(byClass[base], phase) or {}
+    end
     local leveling = ns.LEVELING[class]
     if leveling and byClass[leveling] then
         return RowForPhase(byClass[leveling], phase) or {}

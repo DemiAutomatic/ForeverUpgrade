@@ -230,7 +230,7 @@ local function AddOtherSpecs(tooltip, link, guid, result)
         if spec ~= result.spec then
             local alt = ns.Evaluate(link, guid, spec)
             if alt and alt.verdict ~= "pending" and alt.verdict ~= "ignore" and alt.verdict ~= "cannot" then
-                local label = ns.SPEC_LABEL[spec] or spec
+                local label = ns.SpecLabel(spec)
                 AddSpecLine(tooltip, label, alt.verdict, alt.score, alt.equippedScore, alt.healerHold)
             end
         end

@@ -12,6 +12,7 @@ local SCORE_SLICE_MS = 2
 local SCORE_BATCH = 40
 local OPTION_MAX = 24
 local CELL_H = 46
+local OPTION_H = 44
 local OTHER_SCAN_SETTLE = 2
 
 local GEAR_LOC = {
@@ -64,6 +65,82 @@ for i = 1, #SLOTS do
     SLOT_KEY[SLOTS[i].key] = true
 end
 
+-- Type filters are scoped to their category, so armor and weapon preferences
+-- can coexist. Category is the control for showing only one kind of gear.
+local FILTERS = {
+    { key = "category", label = "Gear", width = 136, tip = "Show body armor, weapons (including shields, held off-hands and relics), or accessories (jewelry and cloaks).", options = {
+        { "all", "All gear" }, { "armor", "Body armor" },
+        { "weapon", "Weapons" }, { "accessory", "Accessories" },
+    } },
+    { key = "armor", label = "Armor", width = 116, tip = "Applies to body armor only. Weapons, shields, jewelry and cloaks keep their own filters.", options = {
+        { "all", "Any armor" }, { "cloth", "Cloth" }, { "leather", "Leather" },
+        { "mail", "Mail" }, { "plate", "Plate" },
+    } },
+    { key = "weapon", label = "Weapon", width = 190, tip = "Applies to weapons and off-hand items only. Armor and accessories remain visible unless you change Gear.", options = {
+        { "all", "Any weapon / off-hand" }, { "onehand", "One-hand weapons" },
+        { "twohand", "Two-hand weapons" }, { "ranged", "Ranged weapons" },
+        { "axe1h", "One-hand axes" }, { "axe2h", "Two-hand axes" },
+        { "mace1h", "One-hand maces" }, { "mace2h", "Two-hand maces" },
+        { "sword1h", "One-hand swords" }, { "sword2h", "Two-hand swords" },
+        { "dagger", "Daggers" }, { "fist", "Fist weapons" }, { "polearm", "Polearms" },
+        { "staff", "Staves" }, { "bow", "Bows" }, { "crossbow", "Crossbows" },
+        { "gun", "Guns" }, { "wand", "Wands" }, { "thrown", "Thrown" },
+        { "shield", "Shields" }, { "held", "Held in off-hand" }, { "relic", "Relics" },
+    } },
+    { key = "quality", label = "Quality", width = 128, tip = "Minimum item quality. Filters existing upgrades immediately; no new scan is needed.", options = {
+        { "all", "Any quality" }, { "2", "Uncommon+" }, { "3", "Rare+" }, { "4", "Epic+" },
+    } },
+}
+
+local function FilterValue(definition)
+    local saved = ns.char and ns.char.ahFilters
+    local value = type(saved) == "table" and saved[definition.key]
+    for _, option in ipairs(definition.options) do
+        if value == option[1] then return value, option[2] end
+    end
+    return "all", definition.options[1][2]
+end
+
+local function ActiveFilters()
+    local values, count = {}, 0
+    for _, definition in ipairs(FILTERS) do
+        local value = FilterValue(definition)
+        values[definition.key] = value
+        if value ~= "all" then count = count + 1 end
+    end
+    return values, count
+end
+
+local function GearCategory(row)
+    local group = row.group
+    if group == "mainhand" or group == "offhand" or group == "twohand" or group == "ranged" then
+        return "weapon"
+    end
+    if group == "INVTYPE_NECK" or group == "INVTYPE_CLOAK" or group == "INVTYPE_FINGER" or group == "INVTYPE_TRINKET" then
+        return "accessory"
+    end
+    return "armor"
+end
+
+local function MatchesFilters(row, filters)
+    local category = GearCategory(row)
+    if filters.category ~= "all" and filters.category ~= category then return false end
+    if filters.quality ~= "all" and (not row.quality or row.quality < tonumber(filters.quality)) then return false end
+    if category == "armor" and filters.armor ~= "all" and row.armorType ~= filters.armor then return false end
+    if category == "weapon" and filters.weapon ~= "all" then
+        local weapon = filters.weapon
+        if weapon == "onehand" then
+            return row.weaponType ~= nil and (row.equipLoc == "INVTYPE_WEAPON" or row.equipLoc == "INVTYPE_WEAPONMAINHAND" or row.equipLoc == "INVTYPE_WEAPONOFFHAND")
+        elseif weapon == "twohand" then
+            return row.equipLoc == "INVTYPE_2HWEAPON"
+        elseif weapon == "ranged" then
+            return row.weaponType ~= nil and row.group == "ranged" and row.equipLoc ~= "INVTYPE_RELIC"
+        end
+        return row.weaponType == weapon
+    end
+    return true
+end
+
 local scanner = { state = "idle" }
 local candidates = {}
 local scored = {}
@@ -84,6 +161,7 @@ local optionRows = {}
 local selectedSlot = "INVTYPE_HEAD"
 local moneySetting = false
 local moneyToken = 0
+local statusChanged = 0
 
 local StartScore
 local RefreshList
@@ -91,10 +169,29 @@ local UpdateScanButton
 local EnsureFrame
 local PlaceScanButton
 
-local function SetStatus(text)
+local function SetFilter(key, value)
+    if not ns.char then return end
+    if type(ns.char.ahFilters) ~= "table" then ns.char.ahFilters = {} end
+    ns.char.ahFilters[key] = value ~= "all" and value or nil
+    if auctionFrame then
+        auctionFrame.selectFilteredSlot = true
+        if auctionFrame.optScroll then auctionFrame.optScroll:SetVerticalScroll(0) end
+        if auctionFrame.slotScroll then auctionFrame.slotScroll:SetVerticalScroll(0) end
+    end
+    if RefreshList then RefreshList() end
+end
+
+local function SetStatus(text, done, total)
     statusText = text or ""
+    statusChanged = GetTime()
     if auctionFrame and auctionFrame.status then
         auctionFrame.status:SetText(statusText)
+        if auctionFrame.progress then
+            auctionFrame.progress:SetShown(total ~= nil and total > 0)
+            if total and total > 0 then
+                auctionFrame.progress:SetValue(math.min(1, (done or 0) / total))
+            end
+        end
     end
 end
 
@@ -494,6 +591,9 @@ local function LinkFromAuctionKey(itemKey)
 end
 
 function scanner:Abort(reason)
+    if self.state == "scoring" then
+        scoreDirty = true
+    end
     self.token = (self.token or 0) + 1
     scoreToken = scoreToken + 1
     self.viaSummary = nil
@@ -505,6 +605,7 @@ function scanner:Abort(reason)
     end
     self.ignoreUntil = GetTime() + 5
     self.state = "idle"
+    if RefreshList then RefreshList() end
     SetStatus(reason or "Scan cancelled.")
     if UpdateScanButton then
         UpdateScanButton()
@@ -670,7 +771,7 @@ function scanner:ReadRows()
         end
         read = stop + 1
         self.read = read
-        SetStatus(string.format("Reading auctions... %d / %d", math.min(read, total), total))
+        SetStatus(string.format("Reading auctions... %d / %d", math.min(read, total), total), read, total)
         if read < total then
             C_Timer.After(0.02, function()
                 batch(read)
@@ -793,7 +894,7 @@ function scanner:ReadQuickScan(rows)
                 break
             end
         end
-        SetStatus(string.format("Reading Auctionator... %d / %d", math.min(index - 1, #gear), #gear))
+        SetStatus(string.format("Reading Auctionator... %d / %d", math.min(index - 1, #gear), #gear), index - 1, #gear)
         if index <= #gear then
             C_Timer.After(0.05, step)
             return
@@ -836,6 +937,7 @@ function scanner:Start(force)
                 ref:InitiateScan()
             end)
             if ok then
+                if RefreshList then RefreshList() end
                 SetStatus("Refreshing Auctionator's prices. Named items you have not opened can be missing. Full read in " .. FormatLeft(left) .. ".")
                 if UpdateScanButton then
                     UpdateScanButton()
@@ -847,6 +949,7 @@ function scanner:Start(force)
                     end
                     self.state = "idle"
                     self.viaSummary = nil
+                    if RefreshList then RefreshList() end
                     SetStatus("Auctionator didn't finish. Shift-click Scan to read every listing.")
                     if UpdateScanButton then
                         UpdateScanButton()
@@ -884,6 +987,7 @@ function scanner:Start(force)
         end
         return
     end
+    if RefreshList then RefreshList() end
     SetStatus("Scanning with " .. source .. ". Waiting for the server...")
     if UpdateScanButton then
         UpdateScanButton()
@@ -897,6 +1001,7 @@ function scanner:Start(force)
         if self:HasData() then
             self:ReadExisting("The server refused a new scan. Using the last one...")
         else
+            if RefreshList then RefreshList() end
             SetStatus("No answer. The scan is probably still on cooldown.")
             if UpdateScanButton then
                 UpdateScanButton()
@@ -941,6 +1046,30 @@ local function RowFrom(entry, result)
     if type(name) ~= "string" or name == "" or name == "that item" then
         return nil
     end
+    local meta = ns.ItemMeta and ns.ItemMeta(entry.link) or {}
+    local armorTypes = Enum and Enum.ItemArmorSubclass or {}
+    local armorType
+    if meta.subclassID == (armorTypes.Cloth or 1) then armorType = "cloth"
+    elseif meta.subclassID == (armorTypes.Leather or 2) then armorType = "leather"
+    elseif meta.subclassID == (armorTypes.Mail or 3) then armorType = "mail"
+    elseif meta.subclassID == (armorTypes.Plate or 4) then armorType = "plate" end
+    local weaponType = ns.WeaponType and ns.WeaponType(meta)
+    if result.equipLoc == "INVTYPE_SHIELD" then weaponType = "shield"
+    elseif result.equipLoc == "INVTYPE_HOLDABLE" then weaponType = "held"
+    elseif result.equipLoc == "INVTYPE_RELIC" then weaponType = "relic" end
+    local quality
+    local qualityAPI = C_Item and C_Item.GetItemQualityByID
+    if qualityAPI then
+        local ok, value = pcall(qualityAPI, entry.link)
+        if ok and type(value) == "number" then quality = value end
+    end
+    if quality == nil then
+        local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+        if info then
+            local ok, _, _, value = pcall(info, entry.link)
+            if ok and type(value) == "number" then quality = value end
+        end
+    end
     return {
         link = entry.link,
         price = entry.price,
@@ -950,6 +1079,10 @@ local function RowFrom(entry, result)
         name = name,
         group = group,
         slotText = result.slotText,
+        equipLoc = result.equipLoc,
+        armorType = armorType,
+        weaponType = weaponType,
+        quality = quality,
     }
 end
 
@@ -1002,17 +1135,20 @@ local function Bucket()
     local by = {}
     local affordable = 0
     local slotsHit = 0
+    local filters = ActiveFilters()
     for i = 1, #scored do
         local row = scored[i]
-        local group = by[row.group]
-        if not group then
-            group = { items = {} }
-            by[row.group] = group
-        end
-        if total or budget <= 0 or row.price <= budget then
-            group.items[#group.items + 1] = row
-        elseif not group.over or row.price < group.over.price then
-            group.over = row
+        if MatchesFilters(row, filters) then
+            local group = by[row.group]
+            if not group then
+                group = { items = {} }
+                by[row.group] = group
+            end
+            if total or budget <= 0 or row.price <= budget then
+                group.items[#group.items + 1] = row
+            elseif not group.over or row.price < group.over.price then
+                group.over = row
+            end
         end
     end
     for _, group in pairs(by) do
@@ -1184,6 +1320,10 @@ local function ShowRowTip(owner, item, extra)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine("Price in this list", MoneyText(item.price), 1, 0.82, 0, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Score gain vs. equipped", "+" .. ns.FormatScore(item.delta or 0) .. " (" .. PercentText(item) .. ")", 0.8, 0.8, 0.8, 0.2, 1, 0.3)
+    if owner.overBudget then
+        GameTooltip:AddLine(TotalMode() and "This item is outside your shared budget picks." or "This item exceeds your maximum price.", 1, 0.82, 0, true)
+    end
     if extra then
         GameTooltip:AddLine(extra, 0.75, 0.75, 0.75, true)
     end
@@ -1193,50 +1333,68 @@ end
 local function DetailLine(item, over)
     local gain = "|cff33ee55+" .. ns.FormatScore(item.delta or 0) .. "|r"
     local pct = "|cffb5b5b5" .. PercentText(item) .. "|r"
-    local price = MoneyText(item.price)
     if over then
-        local note = (TotalMode() and Budget() > 0) and "over total" or "over max"
-        price = "|cffffd100" .. note .. "|r  " .. price
+        return "|cffffd100" .. ((TotalMode() and Budget() > 0) and "Outside budget" or "Over max price") .. "|r"
     end
-    return gain .. "   " .. pct .. "   " .. price
+    return gain .. "  " .. pct
 end
 
 local function LayoutSlots()
     local sheet = auctionFrame and auctionFrame.sheet
-    if not sheet or #slotCells == 0 then
+    if not sheet or sheet.layingOut or #slotCells < #SLOTS then
         return
     end
     local width = sheet:GetWidth() or 0
     if width < 80 then
         return
     end
-    local colW = (width - 28) / 2
-    local cellHeight = math.min(CELL_H, math.max(36, (sheet:GetHeight() - 24) / 8))
+    local scroll, child = auctionFrame.slotScroll, auctionFrame.slotChild
+    if not scroll or not child then return end
+    sheet.layingOut = true
+    local available = math.max(1, sheet:GetHeight() - 16)
+    local cellHeight = math.min(CELL_H, math.max(36, (available - 8) / 8))
+    local contentHeight = cellHeight * 8 + 8
+    local overflow = contentHeight > available + 0.5
+    scroll:SetPoint("BOTTOMRIGHT", sheet, "BOTTOMRIGHT", overflow and -28 or -8, 8)
+    local bar = scroll.ScrollBar or _G[scroll:GetName() .. "ScrollBar"]
+    if bar then bar:SetShown(overflow) end
+    local contentWidth = math.max(1, width - (overflow and 36 or 16))
+    child:SetSize(contentWidth, contentHeight)
+    scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, contentHeight - available)))
+    local colW = (contentWidth - 12) / 2
     for i = 1, #SLOTS do
         local cell = slotCells[i]
         if not cell then
+            sheet.layingOut = nil
             return
         end
         local x, y, cellW
         if i <= 6 then
-            x, y, cellW = 8, -8 - (i - 1) * cellHeight, colW
+            x, y, cellW = 0, -(i - 1) * cellHeight, colW
         elseif i <= 12 then
-            x, y, cellW = 16 + colW, -8 - (i - 7) * cellHeight, colW
+            x, y, cellW = 12 + colW, -(i - 7) * cellHeight, colW
         else
-            x = 8 + ((i - 13) % 2) * (colW + 8)
-            y = -16 - (6 + math.floor((i - 13) / 2)) * cellHeight
+            x = ((i - 13) % 2) * (colW + 12)
+            y = -8 - (6 + math.floor((i - 13) / 2)) * cellHeight
             cellW = colW
         end
         cell:ClearAllPoints()
-        cell:SetPoint("TOPLEFT", sheet, "TOPLEFT", x, y)
+        cell:SetPoint("TOPLEFT", child, "TOPLEFT", x, y)
         cell:SetSize(math.max(48, cellW), cellHeight - 4)
+        local iconSize = math.min(34, cellHeight - 8)
+        cell.border:SetSize(iconSize, iconSize)
+        cell.icon:SetSize(iconSize - 2, iconSize - 2)
     end
+    sheet.layingOut = nil
 end
 
-local function PaintCell(cell, slot, group)
+local function PaintCell(cell, slot, group, filterCount)
     local item, over = SheetItem(group)
     cell.item = item
+    cell.overBudget = over
     cell.sel:SetShown(slot.key == selectedSlot)
+    cell.marker:SetShown(slot.key == selectedSlot)
+    cell.price:SetText(item and MoneyText(item.price) or "")
     if not item then
         cell.icon:SetTexture("Interface\\PaperDoll\\UI-Backpack-EmptySlot")
         cell.icon:SetDesaturated(true)
@@ -1244,12 +1402,14 @@ local function PaintCell(cell, slot, group)
         cell.border:SetColorTexture(0.28, 0.28, 0.28, 1)
         cell.name:SetText(slot.label)
         cell.name:SetTextColor(0.62, 0.62, 0.62)
-        if scanner.state == "scoring" then
-            cell.sub:SetText("|cff9a9a9aScoring...|r")
+        if scanner:Busy() then
+            cell.sub:SetText("|cff9a9a9aChecking gear...|r")
         elseif #candidates == 0 then
             cell.sub:SetText("|cff9a9a9aNo scan yet|r")
+        elseif filterCount > 0 then
+            cell.sub:SetText("|cff9a9a9aNo matching upgrade|r")
         else
-            cell.sub:SetText("|cff9a9a9aNothing in this slot|r")
+            cell.sub:SetText("|cff9a9a9aNo upgrade found|r")
         end
         return
     end
@@ -1262,7 +1422,7 @@ local function PaintCell(cell, slot, group)
     cell.sub:SetText(DetailLine(item, over))
 end
 
-local function PaintOptions(buckets)
+local function PaintOptions(buckets, filterCount)
     local frame = auctionFrame
     if not frame then
         return
@@ -1288,15 +1448,17 @@ local function PaintOptions(buckets)
             frame.empty:SetText("Finding your upgrades...\n\nResults appear here as gear is scored.")
         elseif #candidates == 0 then
             frame.empty:SetText("Find your next upgrade\n\nVisit an auctioneer, set a budget, and press Scan to get started.")
+        elseif filterCount > 0 then
+            frame.empty:SetText("No matching upgrades for " .. slot.label:lower() .. ".\n\nChange or reset your filters, or select another slot.")
         else
             frame.empty:SetText("No upgrades for " .. slot.label:lower() .. ".\n\nTry another slot or adjust your budget and scoring settings.")
         end
     end
     if frame.optTitle then
-        if #candidates == 0 and scanner.state ~= "scoring" then
+        if #candidates == 0 and not scanner:Busy() then
             frame.optTitle:SetText("|cff9a9a9aScan, then click a slot|r")
         elseif #list == 0 then
-            frame.optTitle:SetText(slot.label .. "   |cff9a9a9ano upgrades|r")
+            frame.optTitle:SetText(slot.label .. (scanner:Busy() and "   |cff9a9a9achecking...|r" or "   |cff9a9a9ano upgrades|r"))
         elseif TotalMode() and Budget() > 0 and not group.pick then
             frame.optTitle:SetText(slot.label .. "   |cffffd100doesn't fit the total|r")
         elseif overOnly then
@@ -1304,11 +1466,13 @@ local function PaintOptions(buckets)
         elseif #list > OPTION_MAX then
             frame.optTitle:SetText(slot.label .. "   |cff9a9a9a" .. #list .. ", showing " .. OPTION_MAX .. "|r")
         else
-            frame.optTitle:SetText(slot.label .. "   |cff9a9a9a" .. #list .. "|r")
+            frame.optTitle:SetText(slot.label .. "   |cff9a9a9a" .. #list .. (#list == 1 and " upgrade|r" or " upgrades|r"))
         end
     end
     if frame.optChild then
-        frame.optChild:SetHeight(math.max(1, shown * 40))
+        frame.optChild:SetHeight(math.max(1, shown * OPTION_H))
+        local scroll = frame.optScroll
+        scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, shown * OPTION_H - scroll:GetHeight())))
     end
     for i = 1, #optionRows do
         local row = optionRows[i]
@@ -1319,6 +1483,7 @@ local function PaintOptions(buckets)
             row.border:SetColorTexture(QualityColor(item.link))
             row.name:SetText(item.name)
             row.name:SetTextColor(QualityColor(item.link))
+            row.price:SetText(MoneyText(item.price))
             local inTotal = TotalMode() and Budget() > 0 and item == group.pick
             local tag = ""
             if not overOnly and inTotal then
@@ -1326,7 +1491,9 @@ local function PaintOptions(buckets)
             elseif not overOnly and i == 1 and not (TotalMode() and Budget() > 0) then
                 tag = "|cffffd100Best|r   "
             end
-            row.sub:SetText(tag .. DetailLine(item, overOnly))
+            local over = overOnly or (TotalMode() and Budget() > 0 and item.price > Budget())
+            row.overBudget = over
+            row.sub:SetText(tag .. DetailLine(item, over))
             row.sel:SetShown((inTotal or (not overOnly and i == 1 and not (TotalMode() and Budget() > 0))) and true or false)
             row:Show()
         else
@@ -1335,7 +1502,7 @@ local function PaintOptions(buckets)
     end
 end
 
-local function FooterText(buckets)
+local function FooterText(buckets, filterCount)
     local info = ns.GetSpecInfo and ns.GetSpecInfo()
     local who = (info and info.label) and (info.label .. ". ") or ""
     local count, total = 0, 0
@@ -1347,16 +1514,21 @@ local function FooterText(buckets)
         end
     end
     if #candidates == 0 then
+        if scanner:Busy() then return who .. "Reading auction prices..." end
         return who .. "Press Scan. Each slot shows its best upgrade."
     end
+    if scanner:Busy() then who = who .. "Results so far: " end
     if count == 0 then
-        return who .. "No upgrades within " .. BudgetLabel() .. "."
+        if filterCount > 0 and not scanner:Busy() then
+            return who .. "No upgrades match your filters and budget. Try Reset filters."
+        end
+        return who .. (scanner:Busy() and "Still checking gear..." or ("No upgrades within " .. BudgetLabel() .. "."))
     end
     local word = count == 1 and "item" or "items"
     if TotalMode() and Budget() > 0 then
         return who .. count .. " " .. word .. " for " .. MoneyText(total) .. " within " .. BudgetLabel() .. "."
     end
-    return who .. "Best in every slot: " .. count .. " " .. word .. " for " .. MoneyText(total) .. "."
+    return who .. count .. " slot picks for " .. MoneyText(total) .. ". Weapon choices are alternatives."
 end
 
 RefreshList = function()
@@ -1364,23 +1536,45 @@ RefreshList = function()
         return
     end
     local buckets = Bucket()
+    if auctionFrame.selectFilteredSlot then
+        auctionFrame.selectFilteredSlot = nil
+        if not SheetItem(buckets[selectedSlot]) then
+            for _, slot in ipairs(SLOTS) do
+                if SheetItem(buckets[slot.key]) then
+                    selectedSlot = slot.key
+                    break
+                end
+            end
+        end
+    end
+    local _, filterCount = ActiveFilters()
+    if auctionFrame.filterButtons then
+        for i, definition in ipairs(FILTERS) do
+            local value, label = FilterValue(definition)
+            local button = auctionFrame.filterButtons[i]
+            button:SetText(definition.label .. ": " .. (value == "all" and "Any" or label))
+            ns.UI.Selected(button, value ~= "all")
+        end
+        auctionFrame.resetFilters:SetText(filterCount > 0 and ("Reset (" .. filterCount .. ")") or "Reset filters")
+        auctionFrame.resetFilters:SetEnabled(filterCount > 0)
+    end
     for i = 1, #SLOTS do
         local cell = slotCells[i]
         if cell then
-            PaintCell(cell, SLOTS[i], buckets[SLOTS[i].key])
+            PaintCell(cell, SLOTS[i], buckets[SLOTS[i].key], filterCount)
         end
     end
-    PaintOptions(buckets)
+    PaintOptions(buckets, filterCount)
     if auctionFrame.footer then
-        auctionFrame.footer:SetText(FooterText(buckets))
+        auctionFrame.footer:SetText(FooterText(buckets, filterCount))
     end
     if auctionFrame.priceLabel then
-        auctionFrame.priceLabel:SetText(TotalMode() and "Total" or "Max price")
+        auctionFrame.priceLabel:SetText(TotalMode() and "Budget" or "Max price")
     end
     if auctionFrame.modeNote then
-        local sort = ValueMode() and "Best bargain first" or "Largest upgrade first"
-        local spend = TotalMode() and "total" or "per item"
-        auctionFrame.modeNote:SetText(sort .. " · " .. spend)
+        local sort = ValueMode() and "Upgrade per gold" or "Largest upgrade"
+        local spend = Budget() <= 0 and "No price limit" or (BudgetLabel() .. (TotalMode() and " shared across picks" or " per item"))
+        auctionFrame.modeNote:SetText(sort .. "  |  " .. spend .. "  |  Score gain / % vs. equipped")
     end
     if scanner.state == "idle" or scanner.state == "done" then
         SetStatus(IdleStatus())
@@ -1545,7 +1739,8 @@ StartScore = function(announce, fromStorm)
             end
         end
         paint()
-        SetStatus(string.format("Scoring gear in the background... %d / %d", math.min(index - 1, #queue), #queue))
+        local phase = pass > 1 and "Checking uncached gear" or "Scoring gear"
+        SetStatus(string.format("%s... %d / %d", phase, math.min(index - 1, #queue), #queue), index - 1, #queue)
         if index <= #queue then
             -- Yield to the next frame, with a brief backoff after a slow
             -- client API call. Fixed delays penalize even cached items.
@@ -1564,7 +1759,8 @@ StartScore = function(announce, fromStorm)
         finish()
     end
 
-    SetStatus("Scoring " .. #candidates .. " items with your weights...")
+    RefreshList()
+    SetStatus("Scoring " .. #candidates .. " items with your weights...", 0, #candidates)
     if C_Timer and C_Timer.After then
         C_Timer.After(0, step)
     else
@@ -1622,7 +1818,7 @@ UpdateScanButton = function()
         return
     end
     if scanner:Busy() then
-        button:SetText("Cancel")
+        button:SetText("Cancel scan")
         return
     end
     if SummaryScan() then
@@ -1631,7 +1827,7 @@ UpdateScanButton = function()
     end
     local left = scanner:CooldownLeft()
     if left > 0 then
-        button:SetText(FormatLeft(left))
+        button:SetText("Scan " .. FormatLeft(left))
     else
         button:SetText("Scan")
     end
@@ -1905,26 +2101,41 @@ PlaceScanButton = function()
     if not scan then
         return
     end
+    -- The dock host extends behind the auction house title bar. Keep the
+    -- toolbar below that chrome and position the remaining rows from it.
+    local toolbarTop = frame.docked and 26 or 46
     scan:ClearAllPoints()
-    if frame.docked then
-        scan:SetPoint("TOPLEFT", 72, -26)
-    else
-        scan:SetPoint("TOPLEFT", 16, -46)
-    end
+    scan:SetPoint("TOPLEFT", frame.docked and 72 or 16, -toolbarTop)
     local status = frame.status
     if not status then
         return
     end
     status:ClearAllPoints()
     status:SetPoint("LEFT", scan, "RIGHT", 10, 0)
-    local width = frame:GetWidth() or 0
-    if width < 200 then
-        width = 780
-    end
-    status:SetWidth(math.max(80, width - (frame.docked and 360 or 304)))
     if frame.settingsButton then
         frame.settingsButton:ClearAllPoints()
-        frame.settingsButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, frame.docked and -26 or -46)
+        frame.settingsButton:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -toolbarTop)
+        status:SetPoint("RIGHT", frame.settingsButton, "LEFT", -12, 0)
+    end
+    if frame.priceLabel then
+        frame.priceLabel:ClearAllPoints()
+        frame.priceLabel:SetPoint("TOPLEFT", 16, -toolbarTop - 54)
+    end
+    if frame.sheetHead then
+        local top = -toolbarTop - 120
+        frame.sheetHead:ClearAllPoints()
+        frame.sheetHead:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, top)
+        frame.sheetHead:SetPoint("TOPRIGHT", frame, "TOP", 60, top)
+        if frame.optHead then
+            frame.optHead:ClearAllPoints()
+            frame.optHead:SetPoint("TOPLEFT", frame.sheetHead, "TOPRIGHT", 12, 0)
+            frame.optHead:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, top)
+        end
+    end
+    if frame.filterBar then
+        frame.filterBar:ClearAllPoints()
+        frame.filterBar:SetPoint("TOPLEFT", 16, -toolbarTop - 86)
+        frame.filterBar:SetPoint("TOPRIGHT", -16, -toolbarTop - 86)
     end
 end
 
@@ -1943,6 +2154,111 @@ local function MakeInset(parent)
     return panel
 end
 
+local function MakeFilters(frame)
+    local bar = CreateFrame("Frame", nil, frame)
+    bar:SetHeight(28)
+    frame.filterBar = bar
+    frame.filterButtons = {}
+
+    -- A small scrollable picker avoids a screen-height weapon menu. The
+    -- transparent dismiss button catches clicks outside the menu in this tab.
+    local dismiss = CreateFrame("Button", "ForeverUpgradeAuctionFilterDismiss", frame)
+    dismiss:SetAllPoints(frame)
+    dismiss:SetFrameLevel(frame:GetFrameLevel() + 30)
+    dismiss:Hide()
+    dismiss:SetScript("OnClick", function(self) self:Hide() end)
+    frame.filterDismiss = dismiss
+    if type(UISpecialFrames) == "table" then
+        table.insert(UISpecialFrames, "ForeverUpgradeAuctionFilterDismiss")
+    end
+    local menu = MakeInset(dismiss)
+    menu:EnableMouse(true)
+    menu:SetSize(230, 240)
+    menu:SetClampedToScreen(true)
+    local caption = ns.UI.Text(menu, "", 12)
+    caption:SetPoint("TOPLEFT", 10, -10)
+    local scroll, content = ns.UI.Scroll(menu, "ForeverUpgradeFilterScroll")
+    scroll:SetPoint("TOPLEFT", 6, -32)
+    scroll:SetPoint("BOTTOMRIGHT", -28, 8)
+    local choices = {}
+    local maxChoices = 0
+    for _, definition in ipairs(FILTERS) do
+        maxChoices = math.max(maxChoices, #definition.options)
+    end
+    for i = 1, maxChoices do
+        local choice = ns.UI.Button(content, "", 190, 24)
+        choice:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
+        choice:SetPoint("TOPRIGHT", 0, -(i - 1) * 26)
+        choice:GetFontString():SetJustifyH("LEFT")
+        choice:SetScript("OnClick", function(self)
+            dismiss:Hide()
+            SetFilter(menu.definition.key, self.value)
+        end)
+        choices[i] = choice
+    end
+    local x = 0
+    for i, definition in ipairs(FILTERS) do
+        local button = ns.UI.Button(bar, definition.label, definition.width, 28)
+        button:SetPoint("TOPLEFT", x, 0)
+        button:GetFontString():SetJustifyH("LEFT")
+        button:GetFontString():SetPoint("RIGHT", -20, 0)
+        local arrow = button:CreateTexture(nil, "ARTWORK")
+        arrow:SetSize(16, 16)
+        arrow:SetPoint("RIGHT", -3, 0)
+        arrow:SetTexture("Interface\\Buttons\\UI-ScrollBar-ScrollDownButton-Up")
+        ns.UI.Tip(button, definition.label .. " filter", definition.tip)
+        button:SetScript("OnEnter", function(self)
+            local _, label = FilterValue(definition)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(definition.label .. ": " .. label, 0.85, 0.7, 0.4)
+            GameTooltip:AddLine(definition.tip, 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        button:SetScript("OnClick", function(self)
+            GameTooltip:Hide()
+            if dismiss:IsShown() and menu.definition == definition then
+                dismiss:Hide()
+                return
+            end
+            menu.definition = definition
+            menu:ClearAllPoints()
+            menu:SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -4)
+            menu:SetHeight(40 + math.min(8, #definition.options) * 26)
+            caption:SetText(definition.label)
+            content:SetHeight(#definition.options * 26)
+            content:SetWidth(196)
+            local selected = FilterValue(definition)
+            local selectedIndex = 1
+            for n, choice in ipairs(choices) do
+                local option = definition.options[n]
+                choice:SetShown(option ~= nil)
+                if option then
+                    choice.value = option[1]
+                    choice:SetText(option[2])
+                    ns.UI.Selected(choice, option[1] == selected)
+                    if option[1] == selected then selectedIndex = n end
+                end
+            end
+            dismiss:Show()
+            -- Keep the current selection in view when reopening a long list.
+            scroll:SetVerticalScroll(math.min((selectedIndex - 1) * 26, math.max(0, (#definition.options - 8) * 26)))
+        end)
+        frame.filterButtons[i] = button
+        x = x + definition.width + 8
+    end
+    local reset = ns.UI.Button(bar, "Reset filters", 96, 28)
+    reset:SetPoint("TOPLEFT", x, 0)
+    reset:SetScript("OnClick", function()
+        dismiss:Hide()
+        if ns.char then ns.char.ahFilters = {} end
+        frame.optScroll:SetVerticalScroll(0)
+        frame.slotScroll:SetVerticalScroll(0)
+        RefreshList()
+    end)
+    ns.UI.Tip(reset, "Reset filters", "Show all gear types and qualities again. Your budget and scoring settings stay the same.")
+    frame.resetFilters = reset
+end
+
 local function MakeSlotCell(parent, slot)
     local cell = CreateFrame("Button", nil, parent)
     cell.slotKey = slot.key
@@ -1953,6 +2269,12 @@ local function MakeSlotCell(parent, slot)
     cell.sel:SetAllPoints()
     cell.sel:SetColorTexture(0.8, 0.63, 0.3, 0.2)
     cell.sel:Hide()
+    cell.marker = cell:CreateTexture(nil, "OVERLAY")
+    cell.marker:SetPoint("TOPLEFT")
+    cell.marker:SetPoint("BOTTOMLEFT")
+    cell.marker:SetWidth(2)
+    cell.marker:SetColorTexture(1, 0.78, 0.3, 1)
+    cell.marker:Hide()
     cell.border = cell:CreateTexture(nil, "BORDER")
     cell.border:SetSize(34, 34)
     cell.border:SetPoint("LEFT", 3, 0)
@@ -1961,13 +2283,19 @@ local function MakeSlotCell(parent, slot)
     cell.icon:SetPoint("CENTER", cell.border, "CENTER")
     cell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     cell.name = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    cell.name:SetPoint("TOPLEFT", cell.border, "TOPRIGHT", 6, -1)
-    cell.name:SetPoint("TOPRIGHT", cell, "TOPRIGHT", -4, -1)
+    cell.name:SetPoint("TOPLEFT", cell, "TOPLEFT", 43, -2)
+    cell.name:SetPoint("TOPRIGHT", cell, "TOPRIGHT", -4, -2)
+    cell.name:SetHeight(13)
     cell.name:SetJustifyH("LEFT")
     cell.name:SetWordWrap(false)
+    cell.price = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cell.price:SetPoint("BOTTOMRIGHT", -4, 2)
+    cell.price:SetJustifyH("RIGHT")
+    cell.price:SetWordWrap(false)
     cell.sub = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    cell.sub:SetPoint("BOTTOMLEFT", cell.border, "BOTTOMRIGHT", 6, 2)
-    cell.sub:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -4, 2)
+    cell.sub:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 43, 2)
+    cell.sub:SetPoint("RIGHT", cell.price, "LEFT", -6, 0)
+    cell.sub:SetHeight(13)
     cell.sub:SetJustifyH("LEFT")
     cell.sub:SetWordWrap(false)
     cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -1991,7 +2319,13 @@ local function MakeSlotCell(parent, slot)
         end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine(slot.label)
-        GameTooltip:AddLine("Nothing in this slot within the max price.", 0.8, 0.8, 0.8, true)
+        local message = scanner:Busy() and "Still checking gear. Results appear as items are scored."
+            or (#candidates == 0 and "Scan the auction house to find upgrades for this slot." or "No upgrade found in the current scan with your scoring settings.")
+        local _, filterCount = ActiveFilters()
+        if not scanner:Busy() and #candidates > 0 and filterCount > 0 then
+            message = "No upgrades match the current filters for this slot. Change or reset filters to broaden the results."
+        end
+        GameTooltip:AddLine(message, 0.8, 0.8, 0.8, true)
         GameTooltip:Show()
     end)
     cell:SetScript("OnLeave", function()
@@ -2002,9 +2336,9 @@ end
 
 local function MakeOptionRow(parent, index)
     local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(38)
-    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, -(index - 1) * 40)
-    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, -(index - 1) * 40)
+    row:SetHeight(OPTION_H - 4)
+    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -(index - 1) * OPTION_H)
+    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -(index - 1) * OPTION_H)
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetAllPoints()
     highlight:SetColorTexture(1, 1, 1, 0.08)
@@ -2020,13 +2354,19 @@ local function MakeOptionRow(parent, index)
     row.icon:SetPoint("CENTER", row.border, "CENTER")
     row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.name:SetPoint("TOPLEFT", row.border, "TOPRIGHT", 8, -1)
-    row.name:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -1)
+    row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 40, -4)
+    row.name:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -4)
+    row.name:SetHeight(13)
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
+    row.price = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.price:SetPoint("BOTTOMRIGHT", -4, 4)
+    row.price:SetJustifyH("RIGHT")
+    row.price:SetWordWrap(false)
     row.sub = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.sub:SetPoint("BOTTOMLEFT", row.border, "BOTTOMRIGHT", 8, 1)
-    row.sub:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 1)
+    row.sub:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 40, 4)
+    row.sub:SetPoint("RIGHT", row.price, "LEFT", -6, 0)
+    row.sub:SetHeight(13)
     row.sub:SetJustifyH("LEFT")
     row.sub:SetWordWrap(false)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -2126,12 +2466,29 @@ function EnsureFrame()
     status:SetHeight(32)
     status:SetText(statusText)
     frame.status = status
+    local progress = CreateFrame("StatusBar", nil, frame)
+    progress:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -2)
+    progress:SetPoint("TOPRIGHT", status, "BOTTOMRIGHT", 0, -2)
+    progress:SetHeight(3)
+    progress:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+    progress:SetStatusBarColor(0.83, 0.69, 0.42)
+    progress:SetMinMaxValues(0, 1)
+    local track = progress:CreateTexture(nil, "BACKGROUND")
+    track:SetAllPoints()
+    track:SetColorTexture(1, 1, 1, 0.08)
+    progress:Hide()
+    frame.progress = progress
     PlaceScanButton()
 
     local priceLabel = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     priceLabel:SetPoint("TOPLEFT", 16, -90)
+    priceLabel:SetSize(62, 14)
+    priceLabel:SetJustifyH("LEFT")
     priceLabel:SetText("Max price")
     frame.priceLabel = priceLabel
+    local limitHint = frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    limitHint:SetPoint("TOPLEFT", priceLabel, "TOPLEFT", 0, -18)
+    limitHint:SetText("0 = unlimited")
 
     local function QueueMoney()
         if moneySetting then
@@ -2292,6 +2649,7 @@ function EnsureFrame()
     local valueLabel = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     valueLabel:SetPoint("LEFT", value, "RIGHT", 0, 0)
     valueLabel:SetText("Best value first")
+    value:SetHitRectInsets(0, -valueLabel:GetStringWidth(), 0, 0)
     value:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Best value")
@@ -2314,6 +2672,7 @@ function EnsureFrame()
     local totalLabel = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     totalLabel:SetPoint("LEFT", total, "RIGHT", 0, 0)
     totalLabel:SetText("Shared budget")
+    total:SetHitRectInsets(0, -totalLabel:GetStringWidth(), 0, 0)
     total:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Total cost")
@@ -2326,23 +2685,33 @@ function EnsureFrame()
     total:SetChecked(TotalMode())
     frame.total = total
 
+    MakeFilters(frame)
+
     local sheetHead = ColumnHeader(frame, "Best upgrade per slot")
+    frame.sheetHead = sheetHead
     sheetHead:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -120)
     sheetHead:SetPoint("TOPRIGHT", frame, "TOP", 60, -120)
 
     local sheet = MakeInset(frame, false)
-    sheet:SetPoint("TOPLEFT", 16, -148)
+    sheet:SetPoint("TOPLEFT", sheetHead, "BOTTOMLEFT", 0, -4)
     sheet:SetPoint("BOTTOMLEFT", 16, 58)
-    sheet:SetPoint("RIGHT", sheetHead, "RIGHT", 0, 0)
+    sheet:SetPoint("TOPRIGHT", sheetHead, "BOTTOMRIGHT", 0, -4)
     frame.sheet = sheet
     sheet:SetScript("OnSizeChanged", function()
         LayoutSlots()
     end)
+    local slotScroll, slotChild = ns.UI.Scroll(sheet, "ForeverUpgradeSlotScroll")
+    slotScroll:SetPoint("TOPLEFT", 8, -8)
+    slotScroll:SetPoint("BOTTOMRIGHT", -8, 8)
+    -- LayoutSlots owns the content size, including the optional scrollbar gutter.
+    slotScroll:SetScript("OnSizeChanged", function() LayoutSlots() end)
+    frame.slotScroll, frame.slotChild = slotScroll, slotChild
     for i = 1, #SLOTS do
-        slotCells[i] = MakeSlotCell(sheet, SLOTS[i])
+        slotCells[i] = MakeSlotCell(slotChild, SLOTS[i])
     end
 
-    local optHead = ColumnHeader(frame, "Other options")
+    local optHead = ColumnHeader(frame, "Compare upgrades")
+    frame.optHead = optHead
     optHead:SetPoint("TOPLEFT", sheetHead, "TOPRIGHT", 12, 0)
     optHead:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -120)
 
@@ -2358,8 +2727,9 @@ function EnsureFrame()
     optTitle:SetText("Click a slot")
     frame.optTitle = optTitle
     local empty = ns.UI.Text(options, "", 13, true)
-    empty:SetPoint("TOPLEFT", 18, -68)
-    empty:SetPoint("TOPRIGHT", -18, -68)
+    empty:SetPoint("TOPLEFT", 18, -44)
+    empty:SetPoint("BOTTOMRIGHT", -18, 58)
+    empty:SetJustifyV("MIDDLE")
     empty:SetJustifyH("CENTER")
     empty:SetWordWrap(true)
     frame.empty = empty
@@ -2369,12 +2739,12 @@ function EnsureFrame()
     hint:SetPoint("BOTTOMRIGHT", options, "BOTTOMRIGHT", -10, 8)
     hint:SetJustifyH("LEFT")
     hint:SetWordWrap(true)
-    hint:SetHeight(54)
-    hint:SetText("Select a slot to compare options. Click an item here to search the Buy tab. Shift-click links it in chat. A budget of 0 has no limit.")
+    hint:SetHeight(38)
+    hint:SetText("Click a slot to compare. Click an option or right-click a slot to search Buy. Shift-click to link in chat.")
 
     local optScroll = CreateFrame("ScrollFrame", "ForeverUpgradeOptionScroll", options, "UIPanelScrollFrameTemplate")
-    optScroll:SetPoint("TOPLEFT", 4, -26)
-    optScroll:SetPoint("BOTTOMRIGHT", -26, 70)
+    optScroll:SetPoint("TOPLEFT", 8, -30)
+    optScroll:SetPoint("BOTTOMRIGHT", -28, 54)
     frame.optScroll = optScroll
     optScroll:EnableMouseWheel(true)
     optScroll:SetScript("OnMouseWheel", function(self, delta)
@@ -2386,7 +2756,7 @@ function EnsureFrame()
             return
         end
         pcall(function()
-            bar:SetValue(bar:GetValue() - delta * 40)
+            bar:SetValue(bar:GetValue() - delta * OPTION_H)
         end)
     end)
     local optChild = CreateFrame("Frame", nil, optScroll)
@@ -2411,7 +2781,9 @@ function EnsureFrame()
 
     local modeNote = frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     modeNote:SetPoint("BOTTOMLEFT", 16, 14)
+    modeNote:SetPoint("BOTTOMRIGHT", -16, 14)
     modeNote:SetJustifyH("LEFT")
+    modeNote:SetWordWrap(false)
     frame.modeNote = modeNote
 
     local close = ns.UI.Button(titleDrag, "Close", 70, 24)
@@ -2429,7 +2801,7 @@ function EnsureFrame()
             return
         end
         tick = 0
-        if scanner.state == "idle" or scanner.state == "done" then
+        if (scanner.state == "idle" or scanner.state == "done") and GetTime() - statusChanged >= 8 then
             if frame.status and frame.status:GetText() ~= IdleStatus() then
                 SetStatus(IdleStatus())
             end
@@ -2438,6 +2810,7 @@ function EnsureFrame()
     end)
 
     frame:SetScript("OnHide", function()
+        if frame.filterDismiss then frame.filterDismiss:Hide() end
         wantReads = false
         ns.scanFast = false
         ns.scanQuiet = false
@@ -2464,6 +2837,7 @@ function EnsureFrame()
         end
     end)
 
+    PlaceScanButton()
     SyncMoneyFields()
     LayoutSlots()
     return frame

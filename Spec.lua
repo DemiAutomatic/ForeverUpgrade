@@ -3,7 +3,7 @@ local _, ns = ...
 local announced = false
 local announcedSpec = nil
 
-function ns.SpecAllowed(class, spec)
+function ns.BuiltInSpec(class, spec)
     if not class or not spec then
         return false
     end
@@ -22,7 +22,14 @@ function ns.SpecAllowed(class, spec)
     return false
 end
 
-function ns.SpecsForClass(class)
+function ns.SpecAllowed(class, spec)
+    if ns.BuiltInSpec(class, spec) then
+        return true
+    end
+    return ns.IsCustomSpec(class, spec) and true or false
+end
+
+function ns.BuiltInSpecs(class)
     local list = {}
     local order = class and ns.TREE_ORDER[class]
     if order then
@@ -36,17 +43,32 @@ function ns.SpecsForClass(class)
     return list
 end
 
+function ns.SpecsForClass(class)
+    local list = ns.BuiltInSpecs(class)
+    local custom = ns.CustomSpecList(class)
+    for i = 1, #custom do
+        list[#list + 1] = custom[i].id
+    end
+    return list
+end
+
 function ns.MatchSpecName(class, name)
     if type(name) ~= "string" or ns.Secret(name) then
         return nil
     end
     local lower = name:lower()
     local spec = ns.SPEC_ALIAS[lower]
-    if spec and class and ns.SpecAllowed(class, spec) then
+    if spec and class and ns.BuiltInSpec(class, spec) then
         return spec
     end
     if spec and not class then
         return spec
+    end
+    if class then
+        local custom = ns.MatchCustomSpec(class, lower)
+        if custom then
+            return custom
+        end
     end
     local word = lower:match("^([%a]+)")
     if word then
@@ -60,7 +82,298 @@ function ns.MatchSpecName(class, name)
     if spec and class and ns.SpecAllowed(class, spec) then
         return spec
     end
+    if class then
+        return ns.MatchCustomSpec(class, lower)
+    end
     return nil
+end
+
+-- A custom spec is a named weight row, such as Frost/Fire or Shockadin.
+-- It is not a talent tree. Auto keeps detecting the built-in trees.
+local function FoldSpecName(text)
+    return (text:lower():gsub("[%s%p]", ""))
+end
+
+local function CleanSpecName(name)
+    if type(name) ~= "string" or ns.Secret(name) then
+        return nil
+    end
+    name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    name = name:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    if name == "" or #name > 32 or name:find("|", 1, true) or name:find("%c") then
+        return nil
+    end
+    if FoldSpecName(name) == "" then
+        return nil
+    end
+    return name
+end
+
+local function CustomBucket(class, create)
+    if not ns.char or not class then
+        return nil
+    end
+    if type(ns.char.customSpecs) ~= "table" then
+        if not create then
+            return nil
+        end
+        ns.char.customSpecs = {}
+    end
+    local bucket = ns.char.customSpecs[class]
+    if type(bucket) ~= "table" then
+        if not create then
+            return nil
+        end
+        bucket = {}
+        ns.char.customSpecs[class] = bucket
+    end
+    return bucket
+end
+
+function ns.CustomSpecList(class)
+    local bucket = CustomBucket(class, false)
+    local list = {}
+    if type(bucket) ~= "table" then
+        return list
+    end
+    for i = 1, #bucket do
+        local row = bucket[i]
+        if type(row) == "table" and type(row.id) == "string" and type(row.name) == "string" and row.name ~= "" then
+            list[#list + 1] = row
+        end
+    end
+    return list
+end
+
+function ns.FindCustomSpec(class, spec)
+    if type(spec) ~= "string" then
+        return nil
+    end
+    local list = ns.CustomSpecList(class)
+    for i = 1, #list do
+        if list[i].id == spec then
+            return list[i], i
+        end
+    end
+    return nil
+end
+
+function ns.IsCustomSpec(class, spec)
+    return ns.FindCustomSpec(class, spec) ~= nil
+end
+
+function ns.SpecLabel(spec, class)
+    if type(spec) ~= "string" or spec == "" then
+        return "Unknown"
+    end
+    local built = ns.SPEC_LABEL and ns.SPEC_LABEL[spec]
+    if type(built) == "string" then
+        return built
+    end
+    class = class or (ns.ClassFile and ns.ClassFile())
+    local row = class and ns.FindCustomSpec(class, spec)
+    if row then
+        return row.name
+    end
+    return spec
+end
+
+function ns.CustomSpecBase(class, spec)
+    local row = ns.FindCustomSpec(class, spec)
+    if row and ns.BuiltInSpec(class, row.base) then
+        return row.base
+    end
+    if row then
+        return ns.LEVELING[class]
+    end
+    return nil
+end
+
+function ns.MatchCustomSpec(class, name)
+    if type(name) ~= "string" or not class then
+        return nil
+    end
+    local lower = name:lower()
+    local folded = FoldSpecName(lower)
+    local list = ns.CustomSpecList(class)
+    for i = 1, #list do
+        local row = list[i]
+        if row.id == lower or row.name:lower() == lower or (folded ~= "" and FoldSpecName(row.name) == folded) then
+            return row.id
+        end
+    end
+    return nil
+end
+
+local function SpecNameTaken(class, name, ignoreId)
+    local folded = FoldSpecName(name)
+    local list = ns.CustomSpecList(class)
+    for i = 1, #list do
+        local row = list[i]
+        if row.id ~= ignoreId and FoldSpecName(row.name) == folded then
+            return true
+        end
+    end
+    local built = ns.BuiltInSpecs(class)
+    for i = 1, #built do
+        local spec = built[i]
+        if FoldSpecName(spec) == folded or FoldSpecName(ns.SpecLabel(spec, class)) == folded then
+            return true
+        end
+    end
+    if type(ns.SPEC_ALIAS) == "table" then
+        for key, spec in pairs(ns.SPEC_ALIAS) do
+            if type(key) == "string" and FoldSpecName(key) == folded and ns.BuiltInSpec(class, spec) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function NextCustomId()
+    local n = tonumber(ns.char and ns.char.customSpecSeq) or 0
+    local specs = ns.char and ns.char.customSpecs
+    if type(specs) == "table" then
+        for _, bucket in pairs(specs) do
+            if type(bucket) == "table" then
+                for i = 1, #bucket do
+                    local row = bucket[i]
+                    local id = type(row) == "table" and row.id
+                    local number = type(id) == "string" and tonumber(id:match("^c:(%d+)$"))
+                    if number and number > n then
+                        n = number
+                    end
+                end
+            end
+        end
+    end
+    n = n + 1
+    ns.char.customSpecSeq = n
+    return "c:" .. n
+end
+
+local function ResolveBase(class, base)
+    if ns.BuiltInSpec(class, base) then
+        return base
+    end
+    if ns.IsCustomSpec(class, base) then
+        local fromCustom = ns.CustomSpecBase(class, base)
+        if fromCustom then
+            return fromCustom
+        end
+    end
+    local current = ns.GetSpec and ns.GetSpec()
+    if ns.BuiltInSpec(class, current) then
+        return current
+    end
+    if ns.IsCustomSpec(class, current) then
+        local fromCurrent = ns.CustomSpecBase(class, current)
+        if fromCurrent then
+            return fromCurrent
+        end
+    end
+    return ns.LEVELING[class]
+end
+
+local function CopyBaseWeights(class, id, base)
+    ns.char.custom[class] = ns.char.custom[class] or {}
+    ns.char.customOn[class] = ns.char.customOn[class] or {}
+    local copied = {}
+    copied.leveling = ns.Copy(ns.MergedWeights(class, base, "leveling"))
+    copied.max = ns.Copy(ns.MergedWeights(class, base, "max"))
+    ns.char.custom[class][id] = copied
+    ns.char.customOn[class][id] = { leveling = true, max = true }
+end
+
+function ns.AddCustomSpec(name, base)
+    local class = ns.ClassFile and ns.ClassFile()
+    if not class or not ns.char then
+        return nil, "Enter the world first."
+    end
+    name = CleanSpecName(name)
+    if not name then
+        return nil, "Name the spec with letters or numbers, up to 32 characters."
+    end
+    if SpecNameTaken(class, name) then
+        return nil, "That name is already a spec."
+    end
+    base = ResolveBase(class, base)
+    if not ns.BuiltInSpec(class, base) then
+        return nil, "Pick a built-in spec to copy weights from."
+    end
+    local bucket = CustomBucket(class, true)
+    local id = NextCustomId()
+    bucket[#bucket + 1] = { id = id, name = name, base = base }
+    CopyBaseWeights(class, id, base)
+    ns.InvalidateSpec()
+    ns.Changed()
+    return id
+end
+
+function ns.RenameCustomSpec(spec, name)
+    local class = ns.ClassFile and ns.ClassFile()
+    local row = class and ns.FindCustomSpec(class, spec)
+    if not row then
+        return nil, "Select a spec you added before renaming it."
+    end
+    name = CleanSpecName(name)
+    if not name then
+        return nil, "Name the spec with letters or numbers, up to 32 characters."
+    end
+    if FoldSpecName(name) ~= FoldSpecName(row.name) and SpecNameTaken(class, name, row.id) then
+        return nil, "That name is already a spec."
+    end
+    if name == row.name then
+        return true
+    end
+    row.name = name
+    ns.InvalidateSpec()
+    ns.Changed()
+    return true
+end
+
+function ns.RemoveCustomSpec(spec)
+    local class = ns.ClassFile and ns.ClassFile()
+    local row = class and ns.FindCustomSpec(class, spec)
+    if not row or not ns.char then
+        return nil, "Select a spec you added before removing it."
+    end
+    local bucket = CustomBucket(class, false)
+    if bucket then
+        for i = 1, #bucket do
+            if bucket[i] == row then
+                table.remove(bucket, i)
+                break
+            end
+        end
+    end
+    if type(ns.char.custom) == "table" and type(ns.char.custom[class]) == "table" then
+        ns.char.custom[class][row.id] = nil
+    end
+    if type(ns.char.customOn) == "table" and type(ns.char.customOn[class]) == "table" then
+        ns.char.customOn[class][row.id] = nil
+    end
+    if ns.char.manualSpec == row.id then
+        ns.char.manualSpec = nil
+    end
+    if type(ns.char.gearSets) == "table" then
+        for _, set in pairs(ns.char.gearSets) do
+            if type(set) == "table" and set.spec == row.id then
+                set.spec = nil
+            end
+        end
+    end
+    if type(ns.char.gearSetMemory) == "table" then
+        for setName, remembered in pairs(ns.char.gearSetMemory) do
+            if type(remembered) == "table" and remembered.spec == row.id then
+                ns.char.gearSetMemory[setName] = nil
+            end
+        end
+    end
+    ns.InvalidateSpec()
+    ns.Changed()
+    return row.name
 end
 
 function ns.InvalidateSpec()
@@ -378,7 +691,7 @@ function ns.GetSpecInfo()
             info.mode = "leveling"
         end
     end
-    info.label = ns.SPEC_LABEL[info.spec] or info.spec or "Unknown"
+    info.label = ns.SpecLabel(info.spec)
     info.phase = ns.WeightPhase()
     info.phaseAuto = ns.PhaseAuto()
     info.phaseLabel = ns.PHASE_LABEL[info.phase] or info.phase

@@ -90,6 +90,9 @@ function ns.InitDB()
     if type(char.customOn) ~= "table" then
         char.customOn = {}
     end
+    if type(char.customSpecs) ~= "table" then
+        char.customSpecs = {}
+    end
     if type(char.margin) ~= "number" then
         char.margin = 0.5
     end
@@ -179,6 +182,7 @@ local function SlashHelp()
     ns.Print("Hover gear for an upgrade line. Hold Shift for the stat breakdown.")
     ns.Print("The character sheet marks the equipped piece helping the least.")
     ns.Print("/fu  opens weights.  /fu spec fury  or  /fu auto")
+    ns.Print("/fu spec add Frost/Fire from frost.  /fu spec rename.  /fu spec remove")
     ns.Print("/fu phase leveling,  /fu phase max,  or  /fu phase auto")
     ns.Print("/fu weight hit 16   /fu import str=1,hit=16   /fu export")
     ns.Print("/fu reset   /fu on   /fu off   /fu list   /fu debug")
@@ -253,13 +257,67 @@ function ns.Slash(msg)
         return
     end
     if cmd == "spec" then
+        local class = ns.ClassFile()
+        local sub, more = rest:match("^(%S+)%s*(.-)$")
+        sub = (sub or ""):lower()
+        more = more or ""
+        if sub == "add" or sub == "new" then
+            if more == "" then
+                if ns.ShowNewSpec then
+                    ns.ShowNewSpec()
+                else
+                    ns.Print("Usage: /fu spec add Frost/Fire from frost")
+                end
+                return
+            end
+            local name, baseName = more:match("^(.-)%s+[Ff][Rr][Oo][Mm]%s+(%S+)$")
+            if not name or name == "" then
+                name = more
+            end
+            local base = baseName and ns.MatchSpecName(class, baseName) or nil
+            local id, err = ns.AddCustomSpec(name, base)
+            if not id then
+                ns.Print(err or "Could not add that spec.")
+                return
+            end
+            ns.SetManualSpec(id)
+            local info = ns.GetSpecInfo()
+            ns.Print("Added " .. (info.label or name) .. ". Its weights start from " .. ns.SpecLabel(ns.CustomSpecBase(class, id)) .. ". " .. (info.summary or ""))
+            return
+        end
+        if sub == "rename" then
+            if more == "" then
+                ns.Print("Usage: /fu spec rename Shockadin")
+                return
+            end
+            local ok, err = ns.RenameCustomSpec(ns.GetSpec(), more)
+            if not ok then
+                ns.Print(err or "Could not rename that spec.")
+                return
+            end
+            ns.Print("Spec renamed. " .. (ns.GetSpecInfo().summary or ""))
+            return
+        end
+        if sub == "remove" or sub == "delete" then
+            local target = ns.GetSpec()
+            if more ~= "" then
+                target = ns.MatchSpecName(class, more) or target
+            end
+            local removed, err = ns.RemoveCustomSpec(target)
+            if not removed then
+                ns.Print(err or "Could not remove that spec.")
+                return
+            end
+            ns.Print(removed .. " removed. " .. (ns.GetSpecInfo().summary or ""))
+            return
+        end
         local name = rest:lower()
         if name == "" or name == "auto" then
             ns.SetManualSpec(nil)
         else
-            local spec = ns.MatchSpecName(ns.ClassFile(), name) or ns.SPEC_ALIAS[name]
-            if not spec or not ns.SpecAllowed(ns.ClassFile(), spec) then
-                ns.Print("Unknown spec for this class. Try /fu spec arms, or /fu auto.")
+            local spec = ns.MatchSpecName(class, rest) or ns.SPEC_ALIAS[name]
+            if not spec or not ns.SpecAllowed(class, spec) then
+                ns.Print("Unknown spec for this class. Try /fu spec arms, /fu spec add Frost/Fire from frost, or /fu auto.")
                 return
             end
             ns.SetManualSpec(spec)

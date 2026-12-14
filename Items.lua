@@ -2078,7 +2078,7 @@ EvaluateItem = function(link, guid, specOverride, phaseOverride)
     end
     local base = {
         spec = spec,
-        specLabel = specOverride and (ns.SPEC_LABEL[spec] or spec) or info.label,
+        specLabel = specOverride and ns.SpecLabel(spec) or info.label,
         phase = phase,
         phaseLabel = (ns.PHASE_LABEL and ns.PHASE_LABEL[phase]) or info.phaseLabel,
         custom = ns.UsingCustom(class, spec, phase),
